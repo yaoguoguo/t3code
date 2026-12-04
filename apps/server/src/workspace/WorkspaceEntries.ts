@@ -29,6 +29,8 @@ import { isExplicitRelativePath, isNetworkPath, isWindowsAbsolutePath } from "@t
 import { normalizeSearchQuery, PATH_QUERY_PREFIX_PATTERN } from "@t3tools/shared/searchRanking";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { isBotRevisionPath } from "../bots/BotFiles.ts";
+import { ServerConfig } from "../config.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
@@ -164,6 +166,18 @@ const MAX_PENDING_SYMLINK_TARGET_STATS = 2;
 /** @public */
 export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
+  const { botsDir } = yield* ServerConfig;
+  const realpathOrResolved = (value: string) =>
+    NodeFSP.realpath(value).catch(() => path.resolve(value));
+  const indexedPathVisible = (cwd: string) =>
+    Effect.promise(async () => {
+      const [root, botsRoot] = await Promise.all([
+        realpathOrResolved(cwd),
+        realpathOrResolved(botsDir),
+      ]);
+      return (relativePath: string) =>
+        !isBotRevisionPath(path, botsRoot, path.join(root, relativePath));
+    });
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const workspaceSearchIndexes = yield* WorkspaceSearchIndex.WorkspaceSearchIndexMap;
   let pendingSymlinkTargetStats = 0;
@@ -327,14 +341,12 @@ export const make = Effect.gen(function* () {
         const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
         return yield* searchIndex.search(normalizedQuery, input.limit, input.kind, input.imageOnly);
       }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
-      if (input.kind === "directory" || input.imageOnly) return result;
-      const worktreeFiles = yield* findNestedWorktreeFiles(
-        normalizedCwd,
-        input.query,
-        result.entries,
-      );
-      if (worktreeFiles.length === 0) return result;
-      const entries = [...worktreeFiles, ...result.entries];
+      const worktreeFiles =
+        input.kind === "directory" || input.imageOnly
+          ? []
+          : yield* findNestedWorktreeFiles(normalizedCwd, input.query, result.entries);
+      const visible = yield* indexedPathVisible(normalizedCwd);
+      const entries = [...worktreeFiles, ...result.entries].filter((entry) => visible(entry.path));
       return {
         entries: entries.slice(0, input.limit),
         truncated: result.truncated || entries.length > input.limit,
@@ -421,10 +433,12 @@ export const make = Effect.gen(function* () {
     const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
     const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, "content");
     markSearched(indexKey, yield* Clock.currentTimeMillis);
-    return yield* Effect.gen(function* () {
+    const result = yield* Effect.gen(function* () {
       const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
       return yield* searchIndex.searchContents(input);
     }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
+    const visible = yield* indexedPathVisible(normalizedCwd);
+    return { ...result, matches: result.matches.filter((match) => visible(match.path)) };
   });
 
   const list: WorkspaceEntries["Service"]["list"] = Effect.fn("WorkspaceEntries.list")(
@@ -450,7 +464,10 @@ export const make = Effect.gen(function* () {
                 .pipe(Effect.mapError(toError));
         const { entries, throughSymlink, nestedGitRoots } = yield* Effect.tryPromise({
           try: async () => {
-            const root = await NodeFSP.realpath(normalizedCwd);
+            const [root, botsRoot] = await Promise.all([
+              NodeFSP.realpath(normalizedCwd),
+              realpathOrResolved(botsDir),
+            ]);
             const isSameOrInside = (parent: string, child: string) => {
               const relativeChild = path.relative(parent, child);
               return (
@@ -462,13 +479,16 @@ export const make = Effect.gen(function* () {
             // `filesystem:read` covers the whole OS account, so links may lead out of the
             // root, but not onto a share: Windows signs in to it with the user's credentials.
             const isListable = (resolved: string) =>
-              isSameOrInside(root, resolved)
+              !isBotRevisionPath(path, botsRoot, resolved) &&
+              (isSameOrInside(root, resolved)
                 ? !path.relative(root, resolved).split(path.sep).includes(".git")
-                : !isNetworkPath(resolved) && !resolved.split(path.sep).includes(".git");
+                : !isNetworkPath(resolved) && !resolved.split(path.sep).includes(".git"));
             const directory = await NodeFSP.realpath(target.absolutePath);
             const relative = path.relative(root, directory);
-            if (!isListable(directory) || target.relativePath.split("/").includes(".git")) {
-              throw new Error("Directory must not be a network share or inside .git.");
+            if (!isListable(directory) || !isListable(path.join(root, target.relativePath))) {
+              throw new Error(
+                "Directory must not be a network share, Git metadata, or Bot memory revisions.",
+              );
             }
             const children = await NodeFSP.readdir(directory, { withFileTypes: true });
             // Reject canonical ancestors so "Expand all folders" cannot follow a cycle.
@@ -506,7 +526,11 @@ export const make = Effect.gen(function* () {
                   children
                     .slice(offset, offset + SYMLINK_RESOLVE_BATCH_SIZE)
                     .map(async (child): Promise<ProjectEntry["kind"] | undefined> => {
-                      if (child.name === ".git") return undefined;
+                      if (
+                        child.name === ".git" ||
+                        isBotRevisionPath(path, botsRoot, path.join(directory, child.name))
+                      )
+                        return undefined;
                       if (child.isDirectory()) return "directory";
                       if (child.isFile()) return "file";
                       return child.isSymbolicLink() ? resolveSymlinkKind(child.name) : undefined;
@@ -598,10 +622,12 @@ export const make = Effect.gen(function* () {
       }
       const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, "paths");
       markSearched(indexKey, yield* Clock.currentTimeMillis);
-      return yield* Effect.gen(function* () {
+      const result = yield* Effect.gen(function* () {
         const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
         return yield* searchIndex.list();
       }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
+      const visible = yield* indexedPathVisible(normalizedCwd);
+      return { ...result, entries: result.entries.filter((entry) => visible(entry.path)) };
     },
   );
 

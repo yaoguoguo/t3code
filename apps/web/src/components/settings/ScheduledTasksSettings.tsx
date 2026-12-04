@@ -2,6 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
+import { scheduledTaskBotLabel, scheduledTaskBotOptions } from "@t3tools/client-runtime/bots";
 import { AsyncResult } from "effect/reactivity";
 import {
   ChevronDownIcon,
@@ -38,6 +39,7 @@ import {
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
+  BotId,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
@@ -194,6 +196,8 @@ const EMPTY_DRAFT: DraftState = {
   title: "",
   prompt: "",
   enabled: true,
+  botId: null,
+  readOnly: false,
   scheduleMode: "fixed",
   intervalMinutes: "15",
   timeOfDay: "09:00",
@@ -893,6 +897,14 @@ function ScheduledTaskRow({
               {messages(RUN_STATUS_LABELS[task.lastRunStatus])}
             </Badge>
           ) : null}
+          {task.botId != null ? (
+            <ScheduledTaskBotBadge environmentId={environmentId} botId={task.botId} />
+          ) : null}
+          {task.readOnly ? (
+            <Badge variant="outline">
+              <T>Read-only</T>
+            </Badge>
+          ) : null}
           {task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread" ? (
             <ScheduledTaskThreadLink environmentId={environmentId} threadId={task.threadId} />
           ) : null}
@@ -953,6 +965,27 @@ function ScheduledTaskRow({
         </div>
       }
     />
+  );
+}
+
+function ScheduledTaskBotBadge({
+  environmentId,
+  botId,
+}: {
+  environmentId: EnvironmentId;
+  botId: BotId;
+}) {
+  const messages = useMessages();
+  const bots = useEnvironmentQuery(
+    serverEnvironment.botsLive({ environmentId, input: {} }),
+    messages,
+  );
+  const bot = bots.data?.bots.find((entry) => entry.id === botId);
+  const label = scheduledTaskBotLabel(bot, botId, messages);
+  return (
+    <SharedTooltipTrigger render={<Badge variant="secondary" />} label={label}>
+      <span className="max-w-40 truncate">{label}</span>
+    </SharedTooltipTrigger>
   );
 }
 
@@ -1513,6 +1546,10 @@ function ScheduledTaskEditorForm({
     connected ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
     messages,
   );
+  const botsQuery = useEnvironmentQuery(
+    connected ? serverEnvironment.botsLive({ environmentId, input: {} }) : null,
+    messages,
+  );
   const allProjects = useProjects();
   const projectsOn = (id: EnvironmentId) =>
     allProjects.filter(
@@ -1541,6 +1578,7 @@ function ScheduledTaskEditorForm({
           projectId: defaultScheduledTaskProjectId(scopedProjects, scope),
         },
   );
+  const botOptions = scheduledTaskBotOptions(botsQuery.data?.bots ?? [], draft.botId, messages);
   // Pinned first. The chosen project stays listed after it is archived.
   const projects = scopedProjects
     .filter(
@@ -1622,6 +1660,7 @@ function ScheduledTaskEditorForm({
 
   const submit = async () => {
     if (
+      !canOperate ||
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
       submissionPending.current ||
       saving ||
@@ -1694,6 +1733,8 @@ function ScheduledTaskEditorForm({
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       enabled: draft.enabled,
+      botId: draft.botId,
+      readOnly: draft.readOnly,
       schedule,
       projectId: selectedProjectId as ProjectId,
       threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
@@ -1753,6 +1794,7 @@ function ScheduledTaskEditorForm({
                 setEnvironmentId(next.environmentId);
                 setDraft((current) => ({
                   ...unbindDraftFromThread(current),
+                  botId: null,
                   projectId: defaultScheduledTaskProjectId(projectsOn(next.environmentId), scope),
                   modelSelection: null,
                   baseRef: "",
@@ -2352,6 +2394,52 @@ function ScheduledTaskEditorForm({
             )}
           </div>
 
+          <Field label={gt`Bot`} htmlFor="scheduled-task-bot">
+            <Select
+              value={draft.botId ?? ""}
+              disabled={!canOperate || saving || !connected}
+              onValueChange={(value) => {
+                if (value !== null)
+                  setDraft((current) => ({ ...current, botId: value ? BotId.make(value) : null }));
+              }}
+            >
+              <SelectTrigger id="scheduled-task-bot" size="sm">
+                <SelectValue>
+                  {botOptions.find((option) => option.value === (draft.botId ?? ""))?.label}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                {botOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </Field>
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="scheduled-task-read-only">
+                <T>Read-only look-around</T>
+              </Label>
+              <p
+                id="scheduled-task-read-only-description"
+                className="text-sm text-muted-foreground"
+              >
+                <T>
+                  Runs in plan mode and blocks destructive tools. A bound bot can still send alerts
+                  with <code>bot_notify_primary</code>.
+                </T>
+              </p>
+            </div>
+            <Switch
+              id="scheduled-task-read-only"
+              aria-describedby="scheduled-task-read-only-description"
+              checked={draft.readOnly}
+              disabled={!canOperate || saving || !connected}
+              onCheckedChange={(readOnly) => setDraft((current) => ({ ...current, readOnly }))}
+            />
+          </div>
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 space-y-1">
               <Label htmlFor="scheduled-task-enabled">

@@ -322,6 +322,47 @@ describe("CodexAdapterV2 runtime policy", () => {
     }),
   );
 
+  it.effect("chunks Bot instructions and memory losslessly at UTF-8 boundaries", () =>
+    Effect.gen(function* () {
+      const botInstructions = "a" + "😀".repeat(2500);
+      const memory = "á".repeat(4100);
+      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId: "bot-context",
+        codexInput: [{ type: "text", text: "hello" }],
+        runtimePolicy: { runtimeMode: "approval-required", interactionMode: "default", cwd: null },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "example" },
+        botInstructions,
+        appContext: [{ key: "bot_memory", text: memory }],
+      });
+      const entries = Object.entries(params.additionalContext ?? {});
+      for (const [, entry] of entries) assert.isAtMost(Buffer.byteLength(entry.value), 3800);
+      assert.deepEqual(
+        entries
+          .filter(([key]) => key.startsWith("t3_bot_instructions_"))
+          .map(([, entry]) => entry.kind),
+        ["application", "application", "application"],
+      );
+      assert.deepEqual(
+        entries.filter(([key]) => key.startsWith("bot_memory_")).map(([, entry]) => entry.kind),
+        ["untrusted", "untrusted", "untrusted"],
+      );
+      assert.equal(
+        entries
+          .filter(([, entry]) => entry.kind === "application")
+          .map(([, entry]) => entry.value)
+          .join(""),
+        botInstructions,
+      );
+      assert.equal(
+        entries
+          .filter(([, entry]) => entry.kind === "untrusted")
+          .map(([, entry]) => entry.value)
+          .join(""),
+        memory,
+      );
+    }),
+  );
+
   it.effect("sends MCP app model context as untrusted Codex context", () =>
     Effect.gen(function* () {
       const policy = { runtimeMode: "full-access", interactionMode: "default", cwd: null } as const;

@@ -1,5 +1,9 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
-import { applyOrchestrationV2ThreadVisit, pendingGuestMessageCount } from "@t3tools/contracts";
+import {
+  applyOrchestrationV2ThreadVisit,
+  pendingGuestMessageCount,
+  ProviderRequestKind,
+} from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
@@ -21,7 +25,10 @@ import {
   threadErrorSummary,
   usageLimitRunPresentedAsLatest,
 } from "@t3tools/shared/orchestrationV2ThreadError";
-import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
+import {
+  threadPullRequestsOf,
+  visibleThreadPullRequests,
+} from "../sourceControl/threadPullRequests.ts";
 import {
   anchorsModelSwitch,
   isModelSwitchCandidate,
@@ -52,6 +59,10 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
   GuestShareId,
+  BotId,
+  BotThreadSummary,
+  BotItemSummary,
+  BotWorkerSummary,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
@@ -67,6 +78,7 @@ import {
   OrchestrationV2ContextTransferJson as OrchestrationV2ContextTransferJsonSchema,
   OrchestrationV2ConversationMessageJson as OrchestrationV2ConversationMessageJsonSchema,
   OrchestrationV2ExecutionNodeJson as OrchestrationV2ExecutionNodeJsonSchema,
+  OrchestrationV2LatestVisibleMessageSummaryJson,
   OrchestrationV2PlanArtifact as OrchestrationV2PlanArtifactSchema,
   OrchestrationV2ProviderSessionJson as OrchestrationV2ProviderSessionJsonSchema,
   OrchestrationV2ProviderThreadJson as OrchestrationV2ProviderThreadJsonSchema,
@@ -101,6 +113,7 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import type * as Statement from "effect/sql/Statement";
 
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
@@ -583,13 +596,42 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     options: ProjectionTimelinePageOptions,
   ) => Effect.Effect<ProjectionTimelinePage, ProjectionStoreV2Error>;
-  readonly getMessageCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
+  readonly getMessageCount: (
+    threadId: ThreadId,
+    options?: { readonly userAuthoredOnly: true },
+  ) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Bytes of tool output a transcript export is sure to hold, or 0 when it can fit in `limit`. */
   readonly getTranscriptByteFloor: (
     threadId: ThreadId,
     limit: number,
   ) => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly getSubagentCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
+  readonly listBotThreads: (
+    botId: BotId,
+    primaryThreadId: ThreadId | null,
+  ) => Effect.Effect<ReadonlyArray<BotThreadSummary>, ProjectionStoreV2Error>;
+  readonly listBotRecentConversation: (
+    botId: BotId,
+    sinceIso: string | null,
+    maxBytes?: number,
+  ) => Effect.Effect<string, SqlError.SqlError>;
+  readonly listBotWorkers: (
+    botId: BotId,
+  ) => Effect.Effect<ReadonlyArray<BotWorkerSummary>, SqlError.SqlError>;
+  readonly listBotItems: (
+    botId: BotId,
+  ) => Effect.Effect<ReadonlyArray<BotItemSummary>, ProjectionStoreV2Error>;
+  readonly getBotAutoTidyEligibility: (
+    botId: BotId,
+    sinceIso: string | null,
+  ) => Effect.Effect<
+    {
+      readonly hasNewMessages: boolean;
+      readonly hasActiveRun: boolean;
+      readonly lastActivityAt: string | null;
+    },
+    SqlError.SqlError
+  >;
   readonly getRunCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Child threads of the thread's app-owned tasks, in task order, without decoding the tasks. */
   readonly listAppOwnedChildThreadIds: (
@@ -1319,8 +1361,10 @@ type ShellThreadRow = {
   readonly pending_link_request_payload_json: string | null;
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
+  readonly bot_title_message_json: string | null;
   readonly has_actionable_proposed_plan: number;
 };
+const isProviderRequestKind = Schema.is(ProviderRequestKind);
 
 type ShellRunRow = {
   readonly thread_id: string;
@@ -1512,6 +1556,9 @@ const decodeRuntimeRequestPayload = Schema.decodeUnknownEffect(
 );
 const decodeMessagePayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ConversationMessageJsonSchema),
+);
+const decodeBotTitleMessage = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OrchestrationV2LatestVisibleMessageSummaryJson),
 );
 const decodePlanJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2PlanArtifactSchema),
@@ -2086,12 +2133,17 @@ export function threadShellFromProjection(
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: projection.thread.pinOrderKey ?? null,
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
+    ...(projection.thread.botId === undefined ? {} : { botId: projection.thread.botId }),
+    ...(projection.thread.readOnly === undefined ? {} : { readOnly: projection.thread.readOnly }),
     ...(projection.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: projection.thread.toolOverrides }),
     lastVisitedAt: projection.thread.lastVisitedAt,
     opens: projection.thread.opens ?? null,
     titleRegeneration: projection.thread.titleRegeneration ?? null,
+    ...(projection.thread.botId == null || projection.thread.titleRenamed === undefined
+      ? {}
+      : { titleRenamed: projection.thread.titleRenamed }),
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
     limitRecovery: projection.thread.limitRecovery ?? null,
     deletedAt: projection.thread.deletedAt,
@@ -2194,6 +2246,7 @@ type ShellThreadState = {
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
+  readonly botTitleMessage: OrchestrationV2ThreadShell["latestVisibleMessage"];
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
@@ -2373,7 +2426,7 @@ function shellFromState(input: {
     usageLimitResetAt: input.state.usageLimitResetAt,
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
     pendingGuestMessageCount: pendingGuestMessageCount(input.state.thread.guestShare),
-    latestVisibleMessage: null,
+    latestVisibleMessage: input.state.botTitleMessage,
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
@@ -2395,12 +2448,17 @@ function shellFromState(input: {
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
+    ...(input.state.thread.botId === undefined ? {} : { botId: input.state.thread.botId }),
+    ...(input.state.thread.readOnly === undefined ? {} : { readOnly: input.state.thread.readOnly }),
     ...(input.state.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: input.state.thread.toolOverrides }),
     lastVisitedAt: input.state.thread.lastVisitedAt,
     opens: input.state.thread.opens ?? null,
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
+    ...(input.state.thread.botId == null || input.state.thread.titleRenamed === undefined
+      ? {}
+      : { titleRenamed: input.state.thread.titleRenamed }),
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
     limitRecovery: input.state.thread.limitRecovery ?? null,
     deletedAt: input.state.thread.deletedAt,
@@ -6890,10 +6948,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError(controlReadError(threadId)),
       );
 
-    const getMessageCount: ProjectionStoreV2Shape["getMessageCount"] = (threadId) =>
+    const getMessageCount: ProjectionStoreV2Shape["getMessageCount"] = (threadId, options) =>
       sql<{
         count: number;
-      }>`SELECT COUNT(*) AS count FROM orchestration_v2_projection_messages WHERE thread_id = ${threadId}`.pipe(
+      }>`
+        SELECT COUNT(*) AS count FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${threadId}
+          ${
+            options?.userAuthoredOnly
+              ? sql`AND role = 'user' AND json_extract(payload_json, '$.createdBy') = 'user'`
+              : sql``
+          }
+      `.pipe(
         Effect.map((rows) => rows[0]?.count ?? 0),
         Effect.mapError(controlReadError(threadId)),
       );
@@ -8968,6 +9034,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ORDER BY message.updated_at DESC, message.message_id DESC
                 LIMIT 1
               ) AS latest_user_authored_message_at,
+              -- Untitled and legacy Bot chats need a short label without expanding the shell transcript.
+              CASE WHEN json_extract(t.payload_json, '$.botId') IS NOT NULL AND (
+                trim(json_extract(t.payload_json, '$.title')) IN ('', 'New thread') OR
+                trim(json_extract(t.payload_json, '$.title')) = (
+                  SELECT bot.name FROM bots bot WHERE bot.id = json_extract(t.payload_json, '$.botId')
+                )
+              ) THEN (
+                SELECT json_object(
+                  'id', message.message_id,
+                  'role', message.role,
+                  'text', substr(ltrim(json_extract(message.payload_json, '$.text'), char(9, 10, 13, 32)), 1, 256),
+                  'updatedAt', message.updated_at
+                )
+                FROM orchestration_v2_projection_messages message
+                WHERE message.thread_id = t.thread_id
+                  AND message.role = 'user'
+                  AND json_extract(message.payload_json, '$.createdBy') = 'user'
+                  AND NOT ${isIdleCompactionMessage("message")}
+                ORDER BY message.updated_at DESC, message.message_id DESC
+                LIMIT 1
+              ) END AS bot_title_message_json,
               EXISTS (
                 SELECT 1
                 FROM orchestration_v2_projection_plans plan
@@ -9714,6 +9801,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             pullRequests: thread.pullRequests,
           }),
         ];
+        const titleMessage =
+          row.bot_title_message_json === null
+            ? null
+            : yield* decodeBotTitleMessage(row.bot_title_message_json);
+        const titleExcerpt = titleMessage?.text
+          .replace(/^\[Feishu (?:p2p|group) message\]\r?\n/, "")
+          .trim()
+          .split(/\r\n?|\n/, 1)[0]
+          ?.trim();
         return {
           thread,
           latestRunId,
@@ -9752,6 +9848,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ? null
               : DateTime.makeUnsafe(row.latest_user_message_at),
           latestUserAuthoredMessageAt,
+          botTitleMessage:
+            titleMessage !== null && titleExcerpt ? { ...titleMessage, text: titleExcerpt } : null,
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           pendingBackgroundTasks,
           providerInstanceHistory: providerInstanceHistoryForShell({
@@ -10328,6 +10426,341 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       };
     }, Effect.mapError(shellSnapshotReadError));
 
+    const listBotThreads = Effect.fn("ProjectionStore.listBotThreads")(function* (
+      botId: BotId,
+      primaryThreadId: ThreadId | null,
+    ) {
+      const rows = yield* sql<
+        Omit<BotThreadSummary, "status" | "isPrimary" | "readOnly" | "settled"> & {
+          status: string | null;
+          isPrimary: number;
+          readOnly: number;
+          settled: number;
+        }
+      >`
+        WITH history AS (
+          SELECT thread_id, project_id, title, payload_json, archived_at, created_at, updated_at,
+            thread_id IS ${primaryThreadId} AS "isPrimary"
+          FROM orchestration_v2_projection_threads
+          WHERE deleted_at IS NULL AND json_extract(payload_json, '$.botId') = ${botId}
+          ORDER BY archived_at IS NOT NULL, "isPrimary" DESC, updated_at DESC, thread_id
+          LIMIT 200
+        )
+        SELECT t.thread_id AS id, t.project_id AS "projectId", t.title, t."isPrimary",
+          t.archived_at AS "archivedAt", t.created_at AS "createdAt", t.updated_at AS "updatedAt",
+          json_extract(t.payload_json, '$.readOnly') IS 1 AS "readOnly",
+          (json_extract(t.payload_json, '$.settledAt') IS NOT NULL OR
+            json_extract(t.payload_json, '$.settledOverride') IS 'settled') AS settled,
+          presented.status,
+          (
+            SELECT substr(ltrim(json_extract(message.payload_json, '$.text'), char(9, 10, 13, 32)), 1, 256)
+            FROM orchestration_v2_projection_messages message
+            WHERE message.thread_id = t.thread_id AND message.role = 'user'
+              AND json_extract(message.payload_json, '$.createdBy') = 'user'
+              AND NOT ${isIdleCompactionMessage("message")}
+            ORDER BY message.updated_at DESC, message.message_id DESC
+            LIMIT 1
+          ) AS "latestMessageExcerpt"
+        FROM history t
+        LEFT JOIN orchestration_v2_projection_runs presented
+          ON presented.run_id = ${presentedShellRunId(sql`t.thread_id`)}
+        ORDER BY t.archived_at IS NOT NULL, t."isPrimary" DESC, t.updated_at DESC, t.thread_id
+      `;
+      return rows.map((row): BotThreadSummary => ({
+        ...row,
+        status: shellStatusFromStoredRunStatus(row.status),
+        isPrimary: row.isPrimary === 1,
+        readOnly: row.readOnly === 1,
+        settled: row.settled === 1,
+        latestMessageExcerpt:
+          row.latestMessageExcerpt
+            ?.replace(/^\[Feishu (?:p2p|group) message\]\r?\n/, "")
+            .trim()
+            .split(/\r\n?|\n/, 1)[0]
+            ?.trim()
+            .slice(0, 160) || null,
+      }));
+    }, Effect.mapError(shellSnapshotReadError));
+
+    const listBotRecentConversation = Effect.fn("ProjectionStore.listBotRecentConversation")(
+      function* (botId: BotId, sinceIso: string | null, maxBytes = 24 * 1024) {
+        let remaining = Math.min(24 * 1024, Math.max(0, Math.floor(maxBytes)));
+        if (remaining === 0) return "";
+        const rows = yield* sql<{ role: string; text: string }>`
+        SELECT message.role, substr(json_extract(message.payload_json, '$.text'), 1, ${remaining}) AS text
+        FROM orchestration_v2_projection_threads AS thread
+        JOIN orchestration_v2_projection_messages AS message ON message.thread_id = thread.thread_id
+        WHERE json_extract(thread.payload_json, '$.botId') = ${botId}
+          AND thread.deleted_at IS NULL
+          AND message.role IN ('user', 'assistant')
+          AND message.streaming = 0
+          AND (${sinceIso} IS NULL OR message.updated_at > ${sinceIso})
+          AND json_extract(message.payload_json, '$.text') <> ''
+        ORDER BY message.updated_at DESC, message.message_id DESC
+        LIMIT 100
+      `;
+        const excerpts: string[] = [];
+        for (const { role, text } of rows) {
+          let excerpt = `${role}: ${text}\n`;
+          const bytes = Buffer.from(excerpt, "utf8");
+          if (bytes.length > remaining) {
+            let end = remaining;
+            while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+            excerpt = bytes.toString("utf8", 0, end);
+            if (excerpt.length > 0) excerpts.push(excerpt);
+            break;
+          }
+          excerpts.push(excerpt);
+          remaining -= bytes.length;
+          if (remaining === 0) break;
+        }
+        return excerpts.join("");
+      },
+    );
+
+    const getBotAutoTidyEligibility = Effect.fn("ProjectionStore.getBotAutoTidyEligibility")(
+      function* (botId: BotId, sinceIso: string | null) {
+        const [row] = yield* sql<{
+          lastMessageAt: string | null;
+          lastActivityAt: string | null;
+          hasActiveRun: number | null;
+        }>`
+          WITH bot_threads AS (
+            SELECT thread_id, updated_at FROM orchestration_v2_projection_threads
+            WHERE deleted_at IS NULL AND json_extract(payload_json, '$.botId') = ${botId}
+          ), messages AS (
+            SELECT MAX(message.updated_at) AS latest
+            FROM bot_threads JOIN orchestration_v2_projection_messages message USING (thread_id)
+            WHERE message.role IN ('user', 'assistant') AND message.streaming = 0
+              AND json_extract(message.payload_json, '$.text') <> ''
+          ), runs AS (
+            SELECT MAX(run.completed_at) AS latest,
+              MAX(run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')) AS active
+            FROM bot_threads JOIN orchestration_v2_projection_runs run USING (thread_id)
+          )
+          SELECT messages.latest AS lastMessageAt, runs.active AS hasActiveRun,
+            (SELECT MAX(activity) FROM (
+              SELECT MAX(updated_at) AS activity FROM bot_threads
+              UNION ALL SELECT messages.latest UNION ALL SELECT runs.latest
+            )) AS lastActivityAt
+          FROM messages CROSS JOIN runs
+        `;
+        return {
+          hasNewMessages:
+            row?.lastMessageAt != null && (sinceIso === null || row.lastMessageAt > sinceIso),
+          hasActiveRun: row?.hasActiveRun === 1,
+          lastActivityAt: row?.lastActivityAt ?? null,
+        };
+      },
+    );
+
+    const selectBotWorkers = (botId: BotId, board: boolean) =>
+      sql<BotWorkerSummary>`
+        SELECT
+          task.subagent_id AS taskId,
+          COALESCE(task.child_thread_id, json_extract(task.payload_json, '$.remoteChild.threadId')) AS childThreadId,
+          json_extract(task.payload_json, '$.remoteChild.environmentId') AS remoteEnvironmentId,
+          COALESCE(child.title, json_extract(task.payload_json, '$.remoteChild.title'), json_extract(task.payload_json, '$.title')) AS title,
+          task.status,
+          json_extract(child.payload_json, '$.branch') AS branch,
+          json_extract(child.payload_json, '$.worktreePath') AS worktreePath,
+          task.updated_at AS updatedAt
+        FROM orchestration_v2_projection_subagents AS task
+        JOIN orchestration_v2_projection_threads AS parent ON parent.thread_id = task.thread_id
+        LEFT JOIN orchestration_v2_projection_threads AS child ON child.thread_id = task.child_thread_id
+        WHERE task.origin = 'app_owned' AND parent.deleted_at IS NULL
+          AND json_extract(parent.payload_json, '$.botId') = ${botId}
+          ${
+            board
+              ? sql`AND parent.archived_at IS NULL
+            AND child.deleted_at IS NULL AND child.archived_at IS NULL`
+              : sql``
+          }
+        ORDER BY task.status IN ('idle', 'pending', 'running', 'waiting') DESC, task.updated_at DESC, task.subagent_id
+        ${board ? sql`` : sql`LIMIT 100`}
+      `;
+    const listBotWorkers = Effect.fn("ProjectionStore.listBotWorkers")((botId: BotId) =>
+      selectBotWorkers(botId, false),
+    );
+
+    const listBotItems = Effect.fn("ProjectionStore.listBotItems")(function* (botId: BotId) {
+      const { workers, ownIds, rows, providerRows, pendingRows, runRows } =
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const own = yield* sql<{ thread_id: ThreadId }>`
+            SELECT thread_id FROM orchestration_v2_projection_threads
+            WHERE deleted_at IS NULL AND archived_at IS NULL
+              AND json_extract(payload_json, '$.botId') = ${botId}
+          `;
+            const ownIds = own.map((row) => row.thread_id);
+            const workers = yield* selectBotWorkers(botId, true);
+            const ids = [
+              ...new Set([
+                ...ownIds,
+                ...workers.flatMap((worker) =>
+                  worker.remoteEnvironmentId === null && worker.childThreadId !== null
+                    ? [worker.childThreadId]
+                    : [],
+                ),
+              ]),
+            ];
+            const rows = yield* selectShellThreadRows(undefined, {
+              location: "active",
+              threadIds: ids,
+            });
+            const runRows = yield* sql<{
+              thread_id: ThreadId;
+              active_status: string | null;
+              outcome: string | null;
+            }>`
+            SELECT t.value AS thread_id,
+              (SELECT active.status FROM orchestration_v2_projection_runs active
+                WHERE active.thread_id = t.value
+                  AND active.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                ORDER BY (active.status = 'queued'), active.ordinal DESC, active.run_id DESC LIMIT 1
+              ) AS active_status,
+              (SELECT terminal.status FROM orchestration_v2_projection_runs terminal
+                WHERE terminal.thread_id = t.value
+                  AND terminal.status IN ('completed', 'interrupted', 'failed')
+                  AND NOT ${isSilentShellRun("terminal")}
+                ORDER BY terminal.ordinal DESC, terminal.run_id DESC LIMIT 1
+              ) AS outcome
+            FROM json_each(${encodeIdList(ids)}) t
+          `;
+            const providerRows = yield* selectShellProviderThreadRows(ids);
+            const pendingRows = yield* selectShellPendingTurnItemRows(
+              ids,
+              rows.flatMap((row) =>
+                row.active_run_id !== null && row.active_run_status === "running"
+                  ? [row.active_run_id]
+                  : [],
+              ),
+            );
+            return { workers, ownIds, rows, providerRows, pendingRows, runRows };
+          }),
+        );
+      const background = yield* pendingBackgroundDataByThreadId({
+        providerThreadRows: providerRows,
+        pendingTurnItemRows: pendingRows,
+      });
+      const states = yield* Effect.forEach(rows, (row) =>
+        shellThreadStateFromRow({
+          row,
+          ...background,
+          runsByThreadId: new Map(),
+          itemCountsByThreadId: new Map(),
+          shellItemCountsByThreadId: new Map(),
+        }),
+      );
+      const byId = new Map(states.map((state) => [state.thread.id, state]));
+      const runsById = new Map(runRows.map((row) => [row.thread_id, row]));
+      const localWorkerIds = new Set(
+        workers
+          .filter((worker) => worker.remoteEnvironmentId === null)
+          .map((worker) => worker.childThreadId),
+      );
+      const own = ownIds
+        .filter((id) => !localWorkerIds.has(id))
+        .map((threadId) => ({
+          threadId,
+          worker: null,
+        }));
+      const items = [
+        ...own,
+        ...workers.map((worker) => ({ threadId: worker.childThreadId, worker })),
+      ].flatMap(({ threadId, worker }): BotItemSummary[] => {
+        const state =
+          threadId !== null && worker?.remoteEnvironmentId == null ? byId.get(threadId) : undefined;
+        if (worker === null && state === undefined) return [];
+        const pullRequests = visibleThreadPullRequests(
+          state === undefined ? [] : threadPullRequestsOf(state.thread),
+        ).map((pr) => ({
+          number: pr.number,
+          title: pr.snapshot?.title ?? null,
+          state:
+            pr.snapshot?.state === "open" && pr.snapshot.isDraft
+              ? "draft"
+              : (pr.snapshot?.state ?? "unknown"),
+          url: pr.url,
+        }));
+        const requestKind = state?.pendingRuntimeRequest?.kind;
+        const pendingRequestKind = isProviderRequestKind(requestKind) ? requestKind : null;
+        const hasProposedPlan = state?.hasActionableProposedPlan ?? false;
+        const latest = state?.latestRunStatus;
+        const run = state === undefined ? undefined : runsById.get(state.thread.id);
+        const workerActive =
+          worker !== null && ["pending", "running", "waiting"].includes(worker.status);
+        const status =
+          run?.active_status ??
+          (workerActive ? worker.status : undefined) ??
+          (latest === "idle" ? undefined : latest) ??
+          worker?.status ??
+          "idle";
+        const bucket =
+          requestKind !== undefined ||
+          hasProposedPlan ||
+          run?.outcome === "failed" ||
+          run?.outcome === "interrupted" ||
+          status === "failed" ||
+          status === "interrupted"
+            ? "needs_you"
+            : ["pending", "queued", "preparing", "starting", "running", "waiting"].includes(status)
+              ? "in_progress"
+              : pullRequests.some((pr) => pr.state === "open" || pr.state === "draft") ||
+                  (state?.pendingBackgroundTasks.length ?? 0) > 0
+                ? "waiting"
+                : "done";
+        const threadUpdatedAt =
+          state === undefined
+            ? ""
+            : DateTime.formatIso(
+                [
+                  state.latestRunCompletedAt,
+                  state.activityRunStartedAt,
+                  state.latestRunRequestedAt,
+                ].reduce<DateTime.Utc>(
+                  (latest, at) =>
+                    at !== null && DateTime.toEpochMillis(at) > DateTime.toEpochMillis(latest)
+                      ? at
+                      : latest,
+                  state.updatedAt,
+                ),
+              );
+        const updatedAt =
+          worker !== null && worker.updatedAt > threadUpdatedAt
+            ? worker.updatedAt
+            : threadUpdatedAt;
+        return [
+          {
+            id: worker === null ? `thread:${threadId}` : `worker:${worker.taskId}`,
+            kind: worker === null ? "thread" : "worker",
+            threadId,
+            remoteEnvironmentId: worker?.remoteEnvironmentId ?? null,
+            taskId: worker?.taskId ?? null,
+            title: state?.thread.title ?? worker?.title ?? null,
+            status,
+            bucket,
+            branch: state?.thread.branch ?? worker?.branch ?? null,
+            worktreePath: state?.thread.worktreePath ?? worker?.worktreePath ?? null,
+            pendingRequestKind,
+            hasPendingRequest: requestKind !== undefined,
+            hasProposedPlan,
+            pullRequests,
+            updatedAt,
+          },
+        ];
+      });
+      const priority = { needs_you: 0, in_progress: 1, waiting: 2, done: 3 };
+      items.sort(
+        (a, b) =>
+          priority[a.bucket] - priority[b.bucket] ||
+          b.updatedAt.localeCompare(a.updatedAt) ||
+          a.id.localeCompare(b.id),
+      );
+      let done = 0;
+      return items.filter((item) => item.bucket !== "done" || ++done <= 20);
+    }, Effect.mapError(shellSnapshotReadError));
+
     const getThreadShell: ProjectionStoreV2Shape["getThreadShell"] = (threadId) =>
       sql
         .withTransaction(
@@ -10465,6 +10898,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getMessageCount: readOnReader(getMessageCount),
       getTranscriptByteFloor: readOnReader(getTranscriptByteFloor),
       getSubagentCount: readOnReader(getSubagentCount),
+      listBotWorkers: readOnReader(listBotWorkers),
+      listBotItems: readOnReader(listBotItems),
+      getBotAutoTidyEligibility: readOnReader(getBotAutoTidyEligibility),
+      listBotRecentConversation: readOnReader(listBotRecentConversation),
+      listBotThreads: readOnReader(listBotThreads),
       getRunCount: readOnReader(getRunCount),
       listAppOwnedChildThreadIds: readOnReader(listAppOwnedChildThreadIds),
       listLiveNestedThreads: readOnReader(listLiveNestedThreads),

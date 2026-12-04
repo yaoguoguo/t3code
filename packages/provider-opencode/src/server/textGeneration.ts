@@ -26,6 +26,7 @@ const OpenCodeTextGenerationOperation = Schema.Literals([
   "generateThreadTitle",
   "generateReviewGuide",
   "generateTranscriptionPostProcessing",
+  "tidyBotMemory",
 ]);
 
 const openCodeTextGenerationErrorContext = {
@@ -234,7 +235,9 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
                 // OpenCode Zen refuses free-model requests that carry no tools, so keep read.
                 permission: [
                   { permission: "*", pattern: "*", action: "deny" },
-                  { permission: "read", pattern: "*", action: "allow" },
+                  ...(input.operation === "tidyBotMemory"
+                    ? []
+                    : [{ permission: "read" as const, pattern: "*", action: "allow" as const }]),
                 ],
               },
               { signal },

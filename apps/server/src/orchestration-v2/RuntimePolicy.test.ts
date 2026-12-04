@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  BotId,
   type ManagedPolicySummary,
   type ModelSelection,
   type OrchestrationV2AppThread,
@@ -25,6 +26,8 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as BotService from "../bots/BotService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 
 const projectId = ProjectId.make("project:runtime-policy");
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -76,6 +79,15 @@ const supportedRuntimeModesByInstance = new Map<ProviderInstanceId, ReadonlyArra
 ]);
 const providerInstanceFor = (instanceId: ProviderInstanceId) =>
   ({
+    orchestrationAdapter:
+      instanceId === providerInstanceId
+        ? {
+            lookAroundPolicy: {
+              sandboxPolicy: { type: "readOnly", networkAccess: false },
+              approvalPolicy: "never",
+            },
+          }
+        : {},
     snapshot: {
       getSnapshot: Effect.succeed({
         supportedRuntimeModes: supportedRuntimeModesByInstance.get(instanceId),
@@ -100,10 +112,24 @@ const layerWorkspaceFoldersTest = Layer.mock(WorkspaceFolders.WorkspaceFolders)(
 const layerWithPolicy = (
   policy?: ManagedPolicySummary,
   layerWorkspaceFolders: Layer.Layer<WorkspaceFolders.WorkspaceFolders> = layerWorkspaceFoldersTest,
+  botProject?: "linked" | "scratch",
 ) =>
   RuntimePolicy.layerFromProjectStore.pipe(
     Layer.provide(ServerSettings.layerTest({}, policy)),
     Layer.provide(layerWorkspaceFolders),
+    Layer.provide(
+      botProject === undefined
+        ? Layer.empty
+        : Layer.mergeAll(
+            Layer.mock(BotService.BotService)({
+              ensureHomeDirectory: () => Effect.succeed("/bots/research"),
+            }),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              isScratchProject: () => Effect.succeed(botProject === "scratch"),
+            }),
+          ),
+    ),
     Layer.provide(
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
         getInstance: (instanceId) => Effect.succeed(providerInstanceFor(instanceId)),
@@ -140,6 +166,63 @@ const layerWithPolicy = (
 
 const layerTest = layerWithPolicy();
 
+it.layer(layerWithPolicy(undefined, layerWorkspaceFoldersTest, "linked"))(
+  "Bot workspace policy",
+  (it) => {
+    it.effect(
+      "uses Home, attaches the linked project and keeps worktree and read-only policies",
+      () =>
+        Effect.gen(function* () {
+          const policy = yield* RuntimePolicy.RuntimePolicyV2;
+          const now = yield* DateTime.now;
+          const botId = BotId.make("research");
+          const thread = { ...makeThread({ now, worktreePath: null }), botId, readOnly: true };
+          const resolved = yield* policy.resolve({ thread, modelSelection });
+          assert.equal(resolved.cwd, "/bots/research");
+          assert.deepEqual(
+            resolved.workspace?.folders.map(({ path }) => path),
+            ["/project-root", "/project-root/api", "/elsewhere/docs"],
+          );
+          assert.deepEqual(resolved.workspace?.extraRoots, [
+            "/project-root",
+            "/project-root/api",
+            "/elsewhere/docs",
+          ]);
+          assert.deepEqual(resolved.sandboxPolicy, { type: "readOnly", networkAccess: false });
+          const worker = yield* policy.resolve({
+            thread: { ...thread, worktreePath: "/worker" },
+            modelSelection,
+          });
+          assert.equal(worker.cwd, "/worker");
+          assert.notProperty(worker, "workspace");
+        }),
+    );
+  },
+);
+
+it.layer(
+  layerWithPolicy(
+    undefined,
+    Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+      forThread: () => Effect.succeed(noWorkspace),
+    }),
+    "scratch",
+  ),
+)("Standalone Bot workspace policy", (it) => {
+  it.effect("does not attach the scratch project as a second directory", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const thread = {
+        ...makeThread({ now: yield* DateTime.now, worktreePath: null }),
+        botId: BotId.make("research"),
+      };
+      const resolved = yield* policy.resolve({ thread, modelSelection });
+      assert.equal(resolved.cwd, "/bots/research");
+      assert.notProperty(resolved, "workspace");
+    }),
+  );
+});
+
 // The real folder resolution over a recorded task folder, for a project that tracks `/tracked/api`.
 const layerTaskFolderStore = TaskFolderStore.layer.pipe(
   Layer.provide(SqlitePersistence.layerMemory),
@@ -168,6 +251,24 @@ const layerTaskFolderPolicy = layerWithPolicy(
 ).pipe(Layer.provideMerge(layerTaskFolderStore));
 
 it.layer(layerTest)("RuntimePolicyV2", (it) => {
+  it.effect("enforces plan mode and a non-escalating Codex sandbox for look-around", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const now = yield* DateTime.now;
+      const thread = { ...makeThread({ now, worktreePath: null }), readOnly: true };
+      const resolved = yield* policy.resolve({ thread, modelSelection });
+      assert.equal(resolved.interactionMode, "plan");
+      assert.deepEqual(resolved.sandboxPolicy, { type: "readOnly", networkAccess: false });
+      assert.equal(resolved.approvalPolicy, "never");
+      const unsupported = yield* policy
+        .resolve({
+          thread,
+          modelSelection: { instanceId: grokInstanceId, model: "test-model" },
+        })
+        .pipe(Effect.flip);
+      assert.include(unsupported.message, "cannot enforce a read-only look-around");
+    }),
+  );
   it.effect("asks for Antigravity command approval when a stored Auto thread falls back", () =>
     Effect.gen(function* () {
       const policy = yield* RuntimePolicy.RuntimePolicyV2;

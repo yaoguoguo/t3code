@@ -33,6 +33,7 @@ import { WEBHOOK_MAX_BODY_BYTES } from "./webhookRoute.ts";
 import * as WebhookRoute from "./webhookRoute.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Workflows from "../workflows/Workflows.ts";
+import * as FeishuBotService from "../bots/feishu/FeishuBotService.ts";
 
 class WebhookTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.webhooks) {}
 
@@ -91,6 +92,7 @@ const handlerFor = (
     request: WebhookTriggerRequest,
   ) => Effect.Effect<WebhookTriggerResult, ScheduledTaskError>,
   secrets: ReadonlyMap<string, string> = linkedSecrets,
+  feishu: Partial<FeishuBotService.FeishuBotService["Service"]> = {},
 ) =>
   HttpRouter.toWebHandler(
     HttpApiBuilder.layer(WebhookTestApi).pipe(
@@ -98,6 +100,7 @@ const handlerFor = (
       Layer.provide(RelayDeliveryProof.layer),
       Layer.provide(Layer.mock(ScheduledTaskService)({ triggerWebhook: trigger })),
       Layer.provide([hooks, ManagedPolicy.layerTest()]),
+      Layer.provide(Layer.mock(FeishuBotService.FeishuBotService)(feishu)),
       Layer.provide(
         Layer.mock(ServerSecretStore.ServerSecretStore)({
           get: (name) =>
@@ -131,6 +134,29 @@ const post = (
 ) => new Request(`http://env.local${path}`, { method: "POST", body, headers });
 
 describe("webhook route", () => {
+  it.live("forwards the exact Feishu body and returns a synchronous URL challenge", () =>
+    Effect.gen(function* () {
+      const bodies: string[] = [];
+      const { handler, dispose } = handlerFor(() => Effect.die("Not a task hook"), undefined, {
+        handleWebhook: ({ rawBody }) =>
+          Effect.sync(() => {
+            const body = new TextDecoder().decode(rawBody);
+            bodies.push(body);
+            return body.includes("challenge")
+              ? { _tag: "challenge", challenge: "echo" }
+              : { _tag: "accepted" };
+          }),
+      });
+      yield* Effect.addFinalizer(() => Effect.promise(dispose));
+      const send = (body: string) =>
+        Effect.promise(() => handler(post("/api/hooks/bot-feishu%3Abot/tok", body)));
+      const challenge = yield* send('{ "challenge": "echo" }');
+      expect(challenge.status).toBe(200);
+      expect(yield* Effect.promise(() => challenge.json())).toEqual({ challenge: "echo" });
+      expect((yield* send('{"event":{}}')).status).toBe(200);
+      expect(bodies).toEqual(['{ "challenge": "echo" }', '{"event":{}}']);
+    }).pipe(Effect.scoped),
+  );
   it.live("a workflow's hook starts a run and never reaches the scheduled tasks", () =>
     Effect.gen(function* () {
       let tasks = 0;

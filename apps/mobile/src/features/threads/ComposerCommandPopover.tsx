@@ -80,6 +80,13 @@ export type ComposerCommandItem =
     }
   | {
       readonly id: string;
+      readonly type: "bot";
+      readonly slug: string;
+      readonly label: string;
+      readonly description: string;
+    }
+  | {
+      readonly id: string;
       readonly type: "model";
       readonly option: ModelOption;
       readonly label: string;
@@ -135,6 +142,8 @@ function itemIcon(item: ComposerCommandItem): AppSymbolName | null {
       return null;
     case "thread":
       return "text.bubble";
+    case "bot":
+      return "person.crop.circle";
     case "environment":
       return ENVIRONMENT_MACHINE_SYMBOLS[item.machine];
   }

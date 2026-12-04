@@ -32,6 +32,28 @@ export function threadToolOverridesEqual(
   );
 }
 
+export function mergeThreadToolOverrides(
+  base?: ThreadToolOverrides,
+  overlay?: ThreadToolOverrides,
+): ThreadToolOverrides | undefined {
+  const mcpServers = { ...base?.mcpServers, ...overlay?.mcpServers };
+  const skills = new Map<string, [string, boolean]>();
+  for (const entry of [
+    ...Object.entries(base?.skills ?? {}),
+    ...Object.entries(overlay?.skills ?? {}),
+  ]) {
+    skills.set(entry[0].toLowerCase(), entry);
+  }
+  const hasServers = Object.keys(mcpServers).length > 0;
+  const hasSkills = skills.size > 0;
+  return hasServers || hasSkills
+    ? {
+        ...(hasServers ? { mcpServers } : {}),
+        ...(hasSkills ? { skills: Object.fromEntries(skills.values()) } : {}),
+      }
+    : undefined;
+}
+
 /**
  * Settings' tools with a thread's overrides applied: the thread wins. A server
  * the settings don't define is skipped; skill names match ignoring case.

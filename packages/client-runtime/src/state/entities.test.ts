@@ -1,4 +1,5 @@
 import {
+  BotId,
   EnvironmentId,
   MessageId,
   NodeId,
@@ -22,6 +23,12 @@ import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 const environmentId = EnvironmentId.make("environment-v2");
 
 describe("V2 client presentation", () => {
+  it("preserves the Bot and read-only flag on a scheduled thread", () => {
+    const botId = BotId.make("research");
+    const shell = presentThreadShell(environmentId, { ...v2ThreadShell, botId, readOnly: true });
+    expect(shell).toMatchObject({ botId, readOnly: true });
+  });
+
   it("stops showing the branch pull request once it is unlinked", () => {
     const branchPullRequest = {
       projectId: v2ThreadShell.projectId,

@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
+  type BotId,
   type EnvironmentId,
   type ScopedThreadRef,
   type ThreadId,
@@ -29,6 +30,8 @@ import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
 import { threadEnvironment } from "../../state/threads";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
 import { useAtomValue } from "@effect/atom-react";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -46,12 +49,16 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { BotAvatar } from "../bots/BotAvatar";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
   activeThreadLinkOrigin?: string | null | undefined;
+  activeBotId?: BotId | null;
+  onInspectBot: () => void;
+  readOnly?: boolean;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
   parentThreadLink: { threadId: ThreadId; title: string } | null;
@@ -77,6 +84,9 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadId,
   activeThreadTitle,
   activeThreadLinkOrigin,
+  activeBotId,
+  onInspectBot,
+  readOnly,
   isServerThread,
   activeProject,
   parentThreadLink,
@@ -153,14 +163,8 @@ export const ChatHeader = memo(function ChatHeader({
       document.fonts.removeEventListener("loadingdone", measure);
       stopObserving();
     };
-  }, [
-    // Title, font and rename changes resize the breadcrumb text without resizing the list, so it re-measures.
-    activeProjectName,
-    activeThreadTitle,
-    parentThreadLink,
-    interfaceFont,
-    isRenamingTitle,
-  ]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Title, font and rename changes can resize breadcrumb text without resizing the observed list.
+  }, [activeProjectName, activeThreadTitle, parentThreadLink, interfaceFont, isRenamingTitle]);
   const renameCommittedRef = useRef(false);
   const titleButtonRef = useRef<HTMLButtonElement>(null);
   const startRename = () => {
@@ -266,6 +270,20 @@ export const ChatHeader = memo(function ChatHeader({
         ariaLabel={gt`Thread breadcrumb`}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
       >
+        {isServerThread && activeBotId != null ? (
+          <>
+            <WorkspaceBreadcrumbItem>
+              <ChatBotBadge
+                environmentId={activeThreadEnvironmentId}
+                botId={activeBotId}
+                onInspect={onInspectBot}
+              />
+            </WorkspaceBreadcrumbItem>
+            <WorkspaceBreadcrumbSeparator>
+              <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
+            </WorkspaceBreadcrumbSeparator>
+          </>
+        ) : null}
         {activeProject ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">
@@ -412,6 +430,41 @@ export const ChatHeader = memo(function ChatHeader({
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      {readOnly ? (
+        <Badge size="sm" variant="secondary">
+          <T>Read-only</T>
+        </Badge>
+      ) : null}
     </div>
   );
 });
+
+function ChatBotBadge({
+  environmentId,
+  botId,
+  onInspect,
+}: {
+  environmentId: EnvironmentId;
+  botId: BotId;
+  onInspect: () => void;
+}) {
+  const gt = useGT();
+  const bots = useEnvironmentQuery(serverEnvironment.botsLive({ environmentId, input: {} }));
+  const bot = bots.data?.bots.find((bot) => bot.id === botId);
+  const name = bot?.name;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <Badge
+          size="control"
+          variant="secondary"
+          render={<button type="button" aria-haspopup="dialog" onClick={onInspect} />}
+        />
+      }
+      label={name ?? gt`View bot configuration`}
+    >
+      <BotAvatar icon={bot?.icon} />
+      <span className="max-w-20 truncate sm:max-w-36">{name ?? <T>Bot</T>}</span>
+    </SharedTooltipTrigger>
+  );
+}

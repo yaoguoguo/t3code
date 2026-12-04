@@ -239,12 +239,19 @@ export interface FakeThread {
   readonly olderSettled?: true;
   readonly id: ThreadId;
   readonly title: string;
+  readonly titleRenamed?: OrchestrationV2ThreadShell["titleRenamed"];
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
   /** The first is the thread's active provider thread. */
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly pullRequests?: OrchestrationV2ThreadShell["pullRequests"];
+  readonly botId?: OrchestrationV2ThreadShell["botId"];
+  readonly latestVisibleMessage?: OrchestrationV2ThreadShell["latestVisibleMessage"];
+  readonly updatedAt?: OrchestrationV2ThreadShell["updatedAt"];
+  readonly archivedAt?: OrchestrationV2ThreadShell["archivedAt"];
+  readonly settledAt?: OrchestrationV2ThreadShell["settledAt"];
+  readonly status?: OrchestrationV2ThreadShell["status"];
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
@@ -327,6 +334,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     id: thread.id,
     projectId: PROJECT_ID,
     title: thread.title,
+    ...(thread.titleRenamed === undefined ? {} : { titleRenamed: thread.titleRenamed }),
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: "full-access",
@@ -336,6 +344,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
+    ...(thread.botId === undefined ? {} : { botId: thread.botId }),
     lineage: {
       rootThreadId: parentOf(thread) ?? thread.id,
       parentThreadId: parentOf(thread) ?? null,
@@ -348,18 +357,21 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     latestRunId: latest?.id ?? null,
     activeRunId: null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
-    status: latest ? "completed" : "idle",
+    status: thread.status ?? (latest ? "completed" : "idle"),
     pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
-    latestUserMessageAt: AT,
+    latestVisibleMessage: thread.latestVisibleMessage ?? null,
+    latestUserMessageAt:
+      thread.botId != null && latest === undefined && thread.latestVisibleMessage == null
+        ? null
+        : AT,
     hasActionableProposedPlan: false,
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,
     createdAt: AT,
-    updatedAt: AT,
-    archivedAt: null,
+    updatedAt: thread.updatedAt ?? AT,
+    archivedAt: thread.archivedAt ?? null,
     settledOverride: thread.olderSettled ? "settled" : null,
-    settledAt: thread.olderSettled ? AT : null,
+    settledAt: thread.olderSettled ? AT : (thread.settledAt ?? null),
     lastVisitedAt: AT,
     deletedAt: null,
   };
@@ -388,13 +400,14 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       branch: shell.branch,
       worktreePath: shell.worktreePath,
       activeProviderThreadId: shell.activeProviderThreadId,
+      ...(shell.botId === undefined ? {} : { botId: shell.botId }),
       lineage: shell.lineage,
       forkedFrom: null,
       createdBy: shell.createdBy,
       creationSource: shell.creationSource,
       createdAt: AT,
       updatedAt: AT,
-      archivedAt: null,
+      archivedAt: shell.archivedAt,
       settledOverride: shell.settledOverride,
       settledAt: shell.settledAt,
       lastVisitedAt: AT,
@@ -517,8 +530,10 @@ const handlers: Record<string, (input: never) => unknown> = {
             schemaVersion: 1,
             snapshotSequence: sequence,
             projects,
-            threads: threads.filter((thread) => !thread.olderSettled).map(shellOf),
-            archivedThreads: [],
+            threads: threads
+              .filter((thread) => !thread.olderSettled && thread.archivedAt == null)
+              .map(shellOf),
+            archivedThreads: threads.filter((thread) => thread.archivedAt != null).map(shellOf),
           },
         },
         { kind: "synchronized" },
@@ -739,6 +754,26 @@ export async function answerAssetUrls(): Promise<void> {
 export function dispatchedCommands(): ReadonlyArray<OrchestrationV2Command> {
   return dispatched;
 }
+
+export const setFakeThreadArchived = Effect.fn("FakeEnvironment.setThreadArchived")(function* (
+  threadId: ThreadId,
+  archivedAt: DateTime.Utc | null,
+) {
+  const thread = threads.find((entry) => entry.id === threadId);
+  if (thread === undefined || shellSubscriber === null) {
+    return yield* Effect.die("Cannot archive a missing fake thread");
+  }
+  const next = { ...thread, archivedAt };
+  threads = threads.map((entry) => (entry.id === threadId ? next : entry));
+  sequence += 1;
+  yield* Queue.offer(shellSubscriber, {
+    kind: "thread.updated",
+    location: archivedAt === null ? "active" : "archive",
+    sequence,
+    thread: shellOf(next),
+  });
+  return { sequence };
+});
 
 type ThreadEvent = Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }>["event"];
 

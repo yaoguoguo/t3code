@@ -1028,6 +1028,8 @@ export function toPullRequestSummary(pr: SummarizedPullRequest): GitHubPullReque
 export interface GitHubPullRequestWatchFingerprint {
   readonly status: string;
   readonly remarks: string;
+  readonly commentCount: number;
+  readonly reviewCount: number;
 }
 
 type EditedConnection = WatchedPullRequest["comments"] | WatchedPullRequest["reviews"];
@@ -1052,6 +1054,8 @@ export function toPullRequestWatchFingerprint(
 ): GitHubPullRequestWatchFingerprint {
   const contexts = pr.commits.nodes?.[0]?.commit.statusCheckRollup?.contexts;
   return {
+    commentCount: pr.comments.totalCount,
+    reviewCount: pr.reviews?.totalCount ?? 0,
     status: [
       pr.state,
       pr.mergeable,

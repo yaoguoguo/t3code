@@ -118,7 +118,33 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+export interface BotMemoryTopicFile {
+  relativePath: string;
+  content: string;
+}
+
+export interface BotMemoryTidyInput {
+  cwd: string;
+  botName: string;
+  soulMarkdown: string;
+  currentMemoryMarkdown: string;
+  recentConversationExcerpts: string;
+  topicMemoryFiles?: ReadonlyArray<BotMemoryTopicFile>;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+export interface BotMemoryTidyResult {
+  memoryMarkdown: string;
+  summary: string;
+  topicFileUpdates?: ReadonlyArray<BotMemoryTopicFile>;
+}
+
 export interface ProviderTextGeneration {
+  readonly tidyBotMemory: (
+    input: BotMemoryTidyInput,
+  ) => Effect.Effect<BotMemoryTidyResult, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

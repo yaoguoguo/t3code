@@ -26,7 +26,10 @@ export interface TerminalLaunchLocation {
 }
 
 /** Allocate terminal ids and launch locations centrally so all surfaces share one view of sessions. */
-export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
+export function useThreadTerminalActions(
+  threadRef: ScopedThreadRef | null,
+  defaultLocation?: TerminalLaunchLocation | null,
+) {
   const openTerminalCommand = useAtomCommand(terminalEnvironment.open, "terminal open");
   const writeTerminal = useAtomCommand(terminalEnvironment.write, "terminal write");
   const closeTerminalCommand = useAtomCommand(terminalEnvironment.close, "terminal close");
@@ -93,7 +96,8 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
     readonly size?: { readonly cols: number; readonly rows: number };
   }) => {
     if (!threadRef || !canWrite() || !project) return null;
-    const location = input.location ?? defaultLaunchLocation();
+    const location =
+      input.location ?? (defaultLocation === undefined ? defaultLaunchLocation() : defaultLocation);
     if (!location) return null;
     const terminalId = input.terminalId ?? allocateTerminalId();
     input.place(terminalId);

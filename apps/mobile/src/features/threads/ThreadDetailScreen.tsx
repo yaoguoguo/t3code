@@ -2022,14 +2022,16 @@ function ThreadDetailBody(
                         projectCwd={props.threadCwd ?? props.projectWorkspaceRoot}
                         // Keep follow-ups in the draft until server creation succeeds, or rejection strands them in the outbox.
                         sendBlockedReason={
-                          props.draftMode
-                            ? props.draftMode.sendBlockedReason
-                            : props.missingWorkspace && props.queuedRunEdit === null
-                              ? gt`Workspace folder missing`
-                              : props.creationState?.kind === "preparing" &&
-                                  !props.creationState.serverOwned
-                                ? gt`Starting the task…`
-                                : null
+                          props.selectedThread.archivedAt !== null
+                            ? gt`This thread is archived.`
+                            : props.draftMode
+                              ? props.draftMode.sendBlockedReason
+                              : props.missingWorkspace && props.queuedRunEdit === null
+                                ? gt`Workspace folder missing`
+                                : props.creationState?.kind === "preparing" &&
+                                    !props.creationState.serverOwned
+                                  ? gt`Starting the task…`
+                                  : null
                         }
                         interactionLocked={props.draftMode?.interactionLocked}
                         draftKey={props.composerDraftKey ?? undefined}

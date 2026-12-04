@@ -1,4 +1,5 @@
 import { useGT, useMessages } from "gt-react";
+import { matchComposerBots } from "@t3tools/client-runtime/bots";
 import {
   legacyThreadPullRequestKey,
   threadPullRequestKeyOf,
@@ -44,6 +45,7 @@ import {
   type EnvironmentQueryTarget,
 } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
 import { useComposerPathSearch, useDebouncedValue, useThreadSearch } from "~/state/queries";
 import {
   matchesPullRequestQuery,
@@ -126,6 +128,12 @@ export function useComposerMenuItems({
   const settledPullRequestTextQuery =
     pullRequestTextQuery === debouncedPullRequestTextQuery ? pullRequestTextQuery : null;
   const isPathTrigger = composerTriggerKind === "path";
+  const bots = useEnvironmentQuery(
+    isPathTrigger && questionAttachmentTarget === null
+      ? serverEnvironment.botsLive({ environmentId, input: {} })
+      : null,
+    messages,
+  );
   const environmentThreadShells = useVisibleThreadShells(isPathTrigger);
   const projects = useProjects();
   // Mounts older settled threads matching the mention, here and on linked machines, which shells
@@ -214,6 +222,13 @@ export function useComposerMenuItems({
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
       return [
+        ...matchComposerBots(bots.data?.bots ?? [], pathTriggerQuery).map((bot) => ({
+          id: `bot:${bot.id}`,
+          type: "bot" as const,
+          slug: bot.slug,
+          label: bot.name,
+          description: gt`Bot`,
+        })),
         ...matchComposerThreadItems(
           {
             shells: environmentThreadShells,
@@ -427,7 +442,7 @@ export function useComposerMenuItems({
     return [];
   })();
   const isLoading =
-    (composerTriggerKind === "path" && workspaceEntries.isPending) ||
+    (composerTriggerKind === "path" && (workspaceEntries.isPending || bots.isPending)) ||
     ((composerTriggerKind === "skill" || composerTriggerKind === "slash-command") &&
       workspaceSkillsScanning) ||
     (composerTriggerKind === "pull-request" &&

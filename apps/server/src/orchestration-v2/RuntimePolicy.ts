@@ -19,16 +19,22 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as BotService from "../bots/BotService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
   "RuntimePolicyResolveError",
   {
     projectId: ProjectId,
     providerInstanceId: ProviderInstanceId,
+    readOnlyUnsupported: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
+    if (this.readOnlyUnsupported === true) {
+      return "This provider cannot enforce a read-only look-around. Choose a provider with read-only support.";
+    }
     return `Failed to resolve runtime policy for provider instance ${this.providerInstanceId} in project ${this.projectId}.`;
   }
 }
@@ -140,6 +146,10 @@ export const layerFromProjectStore: Layer.Layer<
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+    const bots = Option.getOrUndefined(yield* Effect.serviceOption(BotService.BotService));
+    const managedFolders = Option.getOrUndefined(
+      yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders),
+    );
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
@@ -148,37 +158,42 @@ export const layerFromProjectStore: Layer.Layer<
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
+        const lookAroundPolicy =
+          input.thread.readOnly === true
+            ? instance?.orchestrationAdapter.lookAroundPolicy
+            : undefined;
+        if (input.thread.readOnly === true && lookAroundPolicy === undefined) {
+          return yield* new RuntimePolicyResolveError({
+            projectId: input.thread.projectId,
+            providerInstanceId: input.modelSelection.instanceId,
+            readOnlyUnsupported: true,
+          });
+        }
         const supportedRuntimeModes =
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
-        const cwd =
-          input.thread.worktreePath ??
-          (yield* projects.get(input.thread.projectId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new RuntimePolicyResolveError({
-                  projectId: input.thread.projectId,
-                  providerInstanceId: input.modelSelection.instanceId,
-                  cause,
-                }),
-            ),
-            Effect.flatMap(
-              Option.match({
-                onNone: () =>
-                  Effect.fail(
-                    new RuntimePolicyResolveError({
-                      projectId: input.thread.projectId,
-                      providerInstanceId: input.modelSelection.instanceId,
-                      cause: "Project not found.",
-                    }),
-                  ),
-                onSome: (project) => Effect.succeed(project.workspaceRoot),
-              }),
-            ),
-          ));
+        const resolveError = (cause: unknown) =>
+          new RuntimePolicyResolveError({
+            projectId: input.thread.projectId,
+            providerInstanceId: input.modelSelection.instanceId,
+            cause,
+          });
+        const { projectId, botId, worktreePath } = input.thread;
+        const botHome =
+          botId != null && worktreePath === null && bots !== undefined
+            ? yield* bots.ensureHomeDirectory(botId).pipe(Effect.mapError(resolveError))
+            : undefined;
+        const project =
+          worktreePath === null
+            ? Option.getOrUndefined(
+                yield* projects.get(projectId).pipe(Effect.mapError(resolveError)),
+              )
+            : undefined;
+        const cwd = botHome ?? worktreePath ?? project?.workspaceRoot;
+        if (cwd === undefined) return yield* resolveError("Project not found.");
         // The turn can still run in its own cwd, as a single-folder thread does.
-        const workspace = yield* workspaceFolders
+        const tracked = yield* workspaceFolders
           .forThread({
             projectId: input.thread.projectId,
             worktreePath: input.thread.worktreePath,
@@ -190,9 +205,40 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
+        const linkedProject =
+          botHome !== undefined &&
+          project !== undefined &&
+          !(yield* managedFolders?.isScratchProject(projectId) ?? Effect.succeed(false))
+            ? project
+            : undefined;
+        const workspace =
+          linkedProject === undefined
+            ? tracked
+            : {
+                folders: [
+                  ...(tracked?.folders.some(({ path }) => path === linkedProject.workspaceRoot)
+                    ? []
+                    : [
+                        {
+                          name: linkedProject.title,
+                          path: linkedProject.workspaceRoot,
+                          isGitRepository: false,
+                        },
+                      ]),
+                  ...(tracked?.folders ?? []),
+                ],
+                extraRoots: [
+                  ...new Set([
+                    linkedProject.workspaceRoot,
+                    ...(tracked?.folders.map(({ path }) => path) ?? []),
+                    ...(tracked?.extraRoots ?? []),
+                  ]),
+                ],
+              };
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
-          interactionMode: input.thread.interactionMode,
+          interactionMode: input.thread.readOnly === true ? "plan" : input.thread.interactionMode,
+          ...lookAroundPolicy,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
@@ -216,10 +262,10 @@ export function layerWithOverride(
               ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
                 ...policy,
                 ...(override.cwd === undefined ? {} : { cwd: override.cwd }),
-                ...(override.approvalPolicy === undefined
+                ...(override.approvalPolicy === undefined || input.thread.readOnly === true
                   ? {}
                   : { approvalPolicy: override.approvalPolicy }),
-                ...(override.sandboxPolicy === undefined
+                ...(override.sandboxPolicy === undefined || input.thread.readOnly === true
                   ? {}
                   : { sandboxPolicy: override.sandboxPolicy }),
                 ...(override.reasoningEffort === undefined

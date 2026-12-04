@@ -1,4 +1,5 @@
 import type { ContextMenuItem } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { msg } from "gt-react";
 
@@ -33,6 +34,14 @@ export type ThreadActionMenuId =
   | "copy-thread-id"
   | "archive"
   | "delete";
+
+export function threadHasTitleSource(thread: EnvironmentThreadShell): boolean {
+  return (
+    thread.botId == null ||
+    thread.latestUserMessageAt !== null ||
+    thread.source.latestVisibleMessage !== null
+  );
+}
 
 export type DraftActionMenuId =
   | "copy"
@@ -113,6 +122,7 @@ export interface ThreadActionMenuState {
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
   readonly isRegeneratingTitle: boolean;
+  readonly canRegenerateTitle?: boolean;
   /** Archive rejects attached providers, so disable it while running. */
   readonly isRunning: boolean;
   /** The server marks unread against the latest run's completion, so in-flight runs cannot be. */
@@ -244,7 +254,7 @@ export function buildThreadActionMenuItems(
               ? resolve(msg("Regenerating…"))
               : resolve(msg("Regenerate title")),
             icon: "refresh-cw",
-            disabled: state.isRegeneratingTitle,
+            disabled: state.isRegeneratingTitle || state.canRegenerateTitle === false,
           },
         ]
       : []),

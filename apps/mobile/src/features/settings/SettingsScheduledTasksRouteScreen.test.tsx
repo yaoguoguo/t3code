@@ -44,6 +44,7 @@ vi.mock("@expo/ui/community/datetime-picker", () => ({
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
+vi.mock("../../components/ui/Chip", () => ({ Chip: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/EnvironmentMachineSymbol", () => ({
   EnvironmentMachineSymbol: () => null,
@@ -99,12 +100,14 @@ vi.mock("../../components/ui/SegmentedControl", () => ({
 }));
 vi.mock("../../components/ui/ThemedSwitch", () => ({
   ThemedSwitch: ({
+    accessibilityLabel,
     value,
     onValueChange,
   }: {
+    accessibilityLabel: string;
     value: boolean;
     onValueChange: (value: boolean) => void;
-  }) => <button onClick={() => onValueChange(!value)}>Toggle enabled</button>,
+  }) => <button onClick={() => onValueChange(!value)}>{accessibilityLabel}</button>,
 }));
 vi.mock("../../state/entities", () => ({
   useProjects: () => [
@@ -137,12 +140,19 @@ vi.mock("../../state/session", () => ({
 }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
+    botsLive: () => ({}),
     scheduledTasksLive: () => ({}),
     upsertScheduledTask: { permissionAtom: () => Atom.make(true) },
   },
 }));
 vi.mock("../../state/query", () => ({
-  useEnvironmentQuery: () => ({ data: { tasks: mocks.tasks, threads: [] } }),
+  useEnvironmentQuery: () => ({
+    data: {
+      tasks: mocks.tasks,
+      threads: [],
+      bots: [{ id: "research", name: "Research", archivedAt: null }],
+    },
+  }),
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.upsert }));
 vi.mock("../../state/queries", () => ({
@@ -237,7 +247,7 @@ describe("scheduled task batched edits", () => {
   it("retains the interval when enabled changes before React commits", async () => {
     act(() => {
       button("Interval").click();
-      button("Toggle enabled").click();
+      button("Task enabled").click();
     });
     expect(appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft.schedule.mode).toBe(
       "interval",
@@ -252,6 +262,17 @@ describe("scheduled task batched edits", () => {
         enabled: false,
         schedule: { type: "interval", everyMs: 3_600_000 },
       }),
+    });
+  });
+  it("saves the Bot and read-only setting when toggled before React commits", async () => {
+    await act(async () => {
+      button("Select Research").click();
+      button("Read-only look-around").click();
+      button("Save changes").click();
+    });
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: expect.objectContaining({ id: "task", botId: "research", readOnly: true }),
     });
   });
   it("keeps every webhook filter added before React commits", () => {

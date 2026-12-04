@@ -37,6 +37,7 @@ vi.mock("../../state/query", () => ({
       ? { data: { kind: "file" }, error: null, isSuccess: true, failure: null }
       : { data: null, error: null, isSuccess: false, failure: null, refresh: async () => {} },
 }));
+vi.mock("../../state/server", () => ({ serverEnvironment: { botsLive: () => "bots" } }));
 vi.mock("../../state/presentation", () => ({
   useEnvironmentPresentation: () => ({ isReady: true, presentation: null }),
 }));

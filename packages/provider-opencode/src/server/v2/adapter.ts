@@ -72,7 +72,10 @@ import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
-import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  promptWithBotContext,
+  t3OrchestrationSystemPrompt,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
@@ -4542,7 +4545,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
     ) {
       return (yield* providerMessageTextWithAttachmentPaths({
-        text: turnInput.message.text,
+        text: promptWithBotContext(
+          turnInput.message.text,
+          turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext },
+        ),
         attachments: turnInput.message.attachments,
         resolveAttachmentPath: host.resolveAttachmentPath,
         resolveExtractedTextPath: host.resolveExtractedTextPath,
@@ -4729,6 +4735,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           runtimePolicy: turnInput.runtimePolicy,
         }),
         t3OrchestrationSystemPrompt(mcpAvailable, mcpSession?.capabilities?.has("device") === true),
+        turnInput.botInstructions,
         mcpAvailable
           ? 'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. Do not mark work you leave running, or PRs.'
           : undefined,

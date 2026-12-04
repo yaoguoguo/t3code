@@ -69,6 +69,12 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import * as BotService from "../bots/BotService.ts";
+import * as BotItemsService from "../bots/BotItemsService.ts";
+import * as BotWaitsService from "../bots/BotWaitsService.ts";
+import * as BotWaitPullRequestProbe from "../bots/BotWaitPullRequestProbe.ts";
+import * as PullRequestProviderRegistry from "../pullRequest/PullRequestProviderRegistry.ts";
+import * as FeishuBotService from "../bots/feishu/FeishuBotService.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -77,11 +83,6 @@ export const layerEventInfrastructure = Layer.mergeAll(
 
 const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
   Layer.provide(Layer.mergeAll(ProjectStore.layer, TaskFolderStore.layer, GitVcsDriver.layer)),
-);
-
-const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
-  Layer.provide(layerWorkspaceFoldersProvided),
-  Layer.provide(ProjectStore.layer),
 );
 
 const layerEventStoreProvided = EventStore.layerFromOrchestrationEventStore.pipe(
@@ -151,6 +152,13 @@ const layerCommandOutputHubProvided = CommandOutputHub.layer.pipe(
   Layer.provide(Layer.merge(layerEventSink, ProjectionStore.layer)),
 );
 
+const layerBotsProvided = BotService.layer.pipe(Layer.provide(ProjectionStore.layer));
+const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
+  Layer.provide(
+    Layer.mergeAll(layerWorkspaceFoldersProvided, ProjectStore.layer, layerBotsProvided),
+  ),
+);
+
 const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -161,6 +169,7 @@ const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
       layerProviderEventIngestorProvided,
       ProjectionStore.layer,
       ProviderInstallationGate.layer,
+      layerBotsProvided,
     ),
   ),
 );
@@ -173,6 +182,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       McpAppModelContext.layer,
+      layerBotsProvided,
       PreviewAgentActivity.layer,
       layerCheckpointServiceProvided,
       layerEventSink,
@@ -424,7 +434,19 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
   Layer.provide(Layer.merge(layerThreadManagementProvided, layerProviderSessionManagerProvided)),
 );
 
+const layerBotItems = BotItemsService.layer.pipe(
+  Layer.provide(Layer.merge(layerBotsProvided, ProjectionStore.layer)),
+);
+const layerBotWaits = BotWaitsService.layer.pipe(
+  Layer.provide(Layer.mergeAll(layerBotsProvided, layerBotItems, ProjectionStore.layer)),
+  Layer.provide(
+    BotWaitPullRequestProbe.layer.pipe(Layer.provide(PullRequestProviderRegistry.layer)),
+  ),
+);
+
 export const layer = Layer.mergeAll(
+  layerBotItems,
+  layerBotsProvided,
   layerCommandOutputHubProvided,
   layerOrchestratorProvided,
   layerMcpAppRequestsProvided,
@@ -438,12 +460,33 @@ export const layer = Layer.mergeAll(
   layerLegacyV1ThreadImporterProvided,
 );
 
+const layerFeishu = FeishuBotService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerBotsProvided,
+      layerManagedProjectFoldersProvided,
+      layerThreadLaunchProvided,
+      layerThreadManagementProvided,
+      ProjectionStore.layer,
+      ProjectStore.layer,
+    ),
+  ),
+);
+
 export const layerProduction = Layer.mergeAll(
+  FeishuBotService.layerReplies.pipe(
+    Layer.provide(Layer.merge(ProjectionStore.layer, layerEventSink)),
+    Layer.provideMerge(layerFeishu),
+  ),
+  BotService.layerAutoTidy.pipe(Layer.provide(layerBotsProvided)),
+  BotWaitsService.layerPoller.pipe(
+    Layer.provide(Layer.merge(layerThreadManagementProvided, layerThreadLaunchProvided)),
+    Layer.provideMerge(layerBotWaits),
+  ),
   WorktreeBranchSync.layer.pipe(
     Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectionStore.layer)),
   ),
   layer,
-  layerManagedProjectFoldersProvided,
   layerThreadLaunchProvided,
   layerThreadImportProvided,
   layerScheduledTaskProvided,
@@ -471,6 +514,7 @@ export const layerProduction = Layer.mergeAll(
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
+  Layer.provideMerge(layerManagedProjectFoldersProvided),
   Layer.provideMerge(layerProjectService),
   Layer.provide(Scheduler.layer),
   Layer.provideMerge(layerEventInfrastructure),

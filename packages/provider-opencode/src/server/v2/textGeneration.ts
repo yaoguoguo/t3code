@@ -126,7 +126,10 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
         id: Model.ID.make(parsed.modelID),
         ...(variant === undefined ? {} : { variant: Model.VariantID.make(variant) }),
       }),
-      permissions: GENERATION_PERMISSIONS,
+      permissions:
+        input.operation === "tidyBotMemory"
+          ? [{ action: "*", resource: "*", effect: "deny" }]
+          : GENERATION_PERMISSIONS,
     });
     sessionId = session.id;
     yield* Effect.addFinalizer(() =>

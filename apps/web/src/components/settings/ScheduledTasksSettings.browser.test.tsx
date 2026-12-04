@@ -2,6 +2,7 @@ import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
+  BotId,
   DEFAULT_UNIFIED_SETTINGS,
   EnvironmentId,
   ProjectId,
@@ -24,6 +25,13 @@ import { ConfirmDialogHost } from "../ConfirmDialogHost";
 
 const environmentId = EnvironmentId.make("laptop");
 const projectId = ProjectId.make("project");
+const archivedBot = {
+  id: BotId.make("old-bot"),
+  name: "Old bot",
+  archivedAt: "2026-09-17T00:00:00.000Z",
+};
+const activeBot = { id: BotId.make("research"), name: "Research", archivedAt: null };
+const botsRead = { bots: [activeBot, archivedBot] };
 const task: ScheduledTask = {
   id: ScheduledTaskId.make("nightly"),
   title: "Review issues",
@@ -152,6 +160,7 @@ vi.mock(import("../../state/server"), async (original) => {
         run: state.remove,
       },
       providersValueAtom: (() => state.providers) as never,
+      botsLive: (() => botsRead) as never,
       scheduledTasksLive: (({ environmentId }: { environmentId: string }) =>
         taskList(environmentId)) as never,
       upsertScheduledTask: {
@@ -174,7 +183,7 @@ vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: ((request: unknown) => ({
     data:
-      request === null || request === threadFamilyRead
+      request === null || request === threadFamilyRead || request === botsRead
         ? request
         : { tasks: state.tasksLoaded ? state.tasks : [] },
     error: null,
@@ -336,6 +345,30 @@ describe("ScheduledTasksSettings", () => {
         input: expect.objectContaining({
           modelSelection: { instanceId: selection.instanceId, model: "plain" },
         }),
+      }),
+    );
+  });
+
+  it("preserves the archived Bot label and saves a replacement and read-only change", async () => {
+    setupEffortTask();
+    state.tasks = state.tasks.map((task) => ({
+      ...task,
+      botId: archivedBot.id,
+      readOnly: true,
+    }));
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    const botField = page.getByRole("combobox", { name: "Bot", exact: true });
+    const readOnly = page.getByRole("switch", { name: "Read-only look-around" });
+    await expect.element(botField).toHaveTextContent("Old bot (archived)");
+    await expect.element(readOnly).toBeChecked();
+    await botField.click();
+    await page.getByRole("option", { name: activeBot.name, exact: true }).click();
+    await readOnly.click();
+    await page.getByRole("button", { name: "Save task" }).click();
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({ botId: activeBot.id, readOnly: false }),
       }),
     );
   });

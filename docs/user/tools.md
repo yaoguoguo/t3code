@@ -12,6 +12,11 @@ until the file is fixed. The server log says what it couldn't read.
 
 ## MCP servers
 
+To change which existing MCP servers and skills a bot uses, open the bot's **Settings → Tools & Skills**.
+Select **Reset** to follow the project or environment setting again. Bot changes apply on the
+next turn when the provider session can reload without interrupting background work. An explicit
+thread override still takes precedence. Read-only scheduled runs don't receive external MCP servers.
+
 Servers go under `mcpServers`, keyed by name. A name starts with a lowercase letter and uses only
 lowercase letters, digits, `-` and `_`, up to 48 characters. Otherwise the JSON from a server's docs
 works as written. Never put a key or token in this file. Name an environment variable instead, as

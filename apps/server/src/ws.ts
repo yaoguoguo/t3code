@@ -1,8 +1,4 @@
-import {
-  AgentToolsListError,
-  GitCommandError,
-  OrchestrationDispatchCommandError,
-} from "@t3tools/contracts";
+import { GitCommandError, OrchestrationDispatchCommandError } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -10,7 +6,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { listAgentTools } from "./mcp/resolveAgentTools.ts";
+import * as AgentToolsService from "./mcp/AgentToolsService.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -141,6 +137,10 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
+import * as BotService from "./bots/BotService.ts";
+import * as BotItemsService from "./bots/BotItemsService.ts";
+import * as BotWaitsService from "./bots/BotWaitsService.ts";
+import * as FeishuBotService from "./bots/feishu/FeishuBotService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -1539,6 +1539,11 @@ export const layerWsRpc = (
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
+      const bots = yield* BotService.BotService;
+      const botItems = yield* BotItemsService.BotItemsService;
+      const botWaits = yield* BotWaitsService.BotWaitsService;
+      const agentTools = yield* AgentToolsService.make;
+      const feishu = yield* FeishuBotService.FeishuBotService;
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
       // The service's messages are built from its own attributes, so they are safe to send.
@@ -2494,6 +2499,50 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsSaveDefinition]: (input) =>
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+        [WS_METHODS.botsSubscribe]: () => bots.subscribe(),
+        [WS_METHODS.botsGet]: (input) => bots.get(input),
+        [WS_METHODS.botsListWaits]: (input) => botWaits.list(input),
+        [WS_METHODS.botsCancelWait]: (input) => botWaits.cancel(input),
+        [WS_METHODS.botsListTrackedItems]: (input) => botItems.list(input),
+        [WS_METHODS.botsGetTrackedItem]: (input) => botItems.get(input),
+        [WS_METHODS.botsCreateTrackedItem]: (input) => botItems.create(input),
+        [WS_METHODS.botsUpdateTrackedItem]: (input) => botItems.update(input),
+        [WS_METHODS.botsCommentTrackedItem]: (input) => botItems.comment(input),
+        [WS_METHODS.botsSnoozeTrackedItem]: (input) => botItems.snooze(input),
+        [WS_METHODS.botsCloseTrackedItem]: (input) => botItems.close(input),
+        [WS_METHODS.botsLinkTrackedItem]: (input) => botItems.link(input),
+        [WS_METHODS.botsUnlinkTrackedItem]: (input) => botItems.unlink(input),
+        [WS_METHODS.botsFeishuGet]: (input) =>
+          feishu.get(input, currentSession.scopes.includes(AuthOrchestrationOperateScope)),
+        [WS_METHODS.botsFeishuListBindings]: (input) => feishu.listBindings(input),
+        [WS_METHODS.botsFeishuUpsert]: (input) => feishu.upsert(input),
+        [WS_METHODS.botsFeishuDelete]: (input) => feishu.remove(input),
+        [WS_METHODS.botsFeishuRotateWebhookToken]: (input) => feishu.rotateWebhookToken(input),
+        [WS_METHODS.botsFeishuTestConnection]: (input) => feishu.testConnection(input),
+        [WS_METHODS.botsUpsert]: (input) => bots.upsert(input),
+        [WS_METHODS.botsSetArchived]: (input) => bots.setArchived(input),
+        [WS_METHODS.botsDelete]: (input) => bots.delete(input),
+        [WS_METHODS.botsOpenPrimaryThread]: (input) =>
+          bots
+            .openPrimaryThread(input)
+            .pipe(Effect.provideService(ThreadLaunchService.ThreadLaunchService, threadLaunch)),
+        [WS_METHODS.botsUpdateMemory]: (input) => bots.updateMemory(input),
+        [WS_METHODS.botsListFiles]: (input) => bots.listFiles(input),
+        [WS_METHODS.botsReadFile]: (input) => bots.readFile(input),
+        [WS_METHODS.botsWriteFile]: (input) => bots.writeFile(input),
+        [WS_METHODS.botsDeleteFile]: (input) => bots.deleteFile(input),
+        [WS_METHODS.botsListWorkers]: (input) =>
+          bots.listWorkers(input.botId).pipe(Effect.map((workers) => ({ workers }))),
+        [WS_METHODS.botsListItems]: (input) =>
+          bots.listItems(input.botId).pipe(Effect.map((items) => ({ items }))),
+        [WS_METHODS.botsListThreads]: (input) =>
+          bots.listThreads(input.botId).pipe(Effect.map((threads) => ({ threads }))),
+        [WS_METHODS.botsCreateThread]: (input) =>
+          bots
+            .createThread(input)
+            .pipe(Effect.provideService(ThreadLaunchService.ThreadLaunchService, threadLaunch)),
+        [WS_METHODS.botsTidyMemory]: (input) => bots.tidyMemory(input),
+        [WS_METHODS.botsRestoreMemory]: (input) => bots.restoreMemory(input),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
@@ -2915,54 +2964,7 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(peerLinkRequests.answer(input)),
           ),
-        [WS_METHODS.toolsList]: Effect.fnUntraced(function* (input) {
-          const thread =
-            input.threadId === undefined
-              ? undefined
-              : (yield* threadManagement.getThreadRecords(input.threadId, []).pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new AgentToolsListError({
-                        message: `Couldn't read thread ${input.threadId}.`,
-                        cause,
-                      }),
-                  ),
-                )).thread;
-          const projectId = thread?.projectId ?? input.projectId ?? null;
-          // Some providers (Claude) scan skills per folder: the thread's worktree or project root.
-          const cwd =
-            thread?.worktreePath ??
-            (projectId === null
-              ? undefined
-              : Option.getOrUndefined(
-                  Option.map(
-                    yield* projectService
-                      .getById(projectId)
-                      .pipe(Effect.orElseSucceed(() => Option.none())),
-                    (project) => project.workspaceRoot,
-                  ),
-                ));
-          if (cwd !== undefined) {
-            const scanCwd = yield* projectService.workspaceScanDirectory(cwd);
-            yield* Effect.forEach(
-              (yield* providerRegistry.getProviders).filter((provider) => provider.enabled),
-              (provider) =>
-                providerRegistry.refreshWorkspaceSnapshot({
-                  instanceId: provider.instanceId,
-                  cwd,
-                  scanCwd,
-                }),
-              { concurrency: "unbounded", discard: true },
-            );
-          }
-          return listAgentTools({
-            settings: yield* serverSettings.getSettings,
-            projectId,
-            overrides: thread?.toolOverrides,
-            providers: yield* providerRegistry.getProviders,
-            cwd,
-          });
-        }),
+        [WS_METHODS.toolsList]: agentTools.list,
         [WS_METHODS.threadHandoffOptions]: ({ threadId }) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
             Effect.andThen(threadHandoff.options(threadId)),

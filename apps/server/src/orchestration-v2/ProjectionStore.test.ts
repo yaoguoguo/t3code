@@ -2,6 +2,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import { assert, it, vi } from "@effect/vitest";
 import {
+  BotId,
   EnvironmentId,
   EventId,
   CommandId,
@@ -3055,7 +3056,7 @@ const recordsThreadCreated = (threadId: ThreadId) =>
       lastVisitedAt: null,
       deletedAt: null,
     },
-  }) as never;
+  }) as const;
 
 const snapshotsReadDeletedThreadAsMissing = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -4051,6 +4052,199 @@ it.effect("lists every thread in the shell snapshot past SQLite's bound variable
 );
 
 it.layer(layerTest)("ProjectionStoreV2", (it) => {
+  it.effect("projects Bot board buckets and idle eligibility from live threads and workers", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const botId = BotId.make("board-bot");
+      const failed = ThreadId.make("board.failed");
+      const waiting = ThreadId.make("board.waiting");
+      const worker = ThreadId.make("board.worker");
+      const done = Array.from({ length: 22 }, (_, index) => ThreadId.make(`board.done.${index}`));
+      for (const threadId of [failed, waiting, worker, ...done]) {
+        const event = recordsThreadCreated(threadId);
+        const updatedAt = recordsAt(done.indexOf(threadId) + 2);
+        yield* store.apply({
+          ...event,
+          payload: {
+            ...event.payload,
+            ...(threadId === worker ? {} : { botId }),
+            updatedAt,
+            ...(threadId === waiting
+              ? {
+                  pullRequests: [
+                    {
+                      host: "github.com",
+                      repository: "acme/example",
+                      number: 42,
+                      url: "https://github.com/acme/example/pull/42",
+                      source: "manual",
+                      linkedAt: DateTime.formatIso(recordsAt(0)),
+                      stack: null,
+                      snapshot: {
+                        state: "open",
+                        title: "Queued for review",
+                        isDraft: true,
+                        baseBranch: "main",
+                        headBranch: "feature",
+                        updatedAt: null,
+                        syncedAt: DateTime.formatIso(recordsAt(0)),
+                      },
+                    },
+                  ],
+                }
+              : {}),
+          },
+        });
+      }
+      const addRun = (ordinal: number, status: "failed" | "queued" | "completed") => {
+        const runId = RunId.make(`board.run.${ordinal}`);
+        const at = recordsAt(ordinal);
+        return store.apply({
+          id: EventId.make(`event:${runId}`),
+          type: "run.created",
+          threadId: failed,
+          runId,
+          driver,
+          providerInstanceId,
+          occurredAt: at,
+          payload: {
+            id: runId,
+            threadId: failed,
+            ordinal,
+            status,
+            providerInstanceId,
+            modelSelection,
+            providerThreadId: null,
+            userMessageId: MessageId.make("board.message"),
+            rootNodeId: NodeId.make("board.root"),
+            activeAttemptId: null,
+            requestedAt: at,
+            startedAt: status === "queued" ? null : at,
+            completedAt: status === "queued" ? null : at,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+      };
+      yield* addRun(1, "failed");
+      const taskId = NodeId.make("board.task");
+      yield* store.apply({
+        id: EventId.make("event:board.task"),
+        type: "subagent.updated",
+        threadId: failed,
+        nodeId: taskId,
+        driver,
+        providerInstanceId,
+        occurredAt: recordsAt(1),
+        payload: {
+          id: taskId,
+          threadId: failed,
+          runId: null,
+          parentNodeId: NodeId.make("board.root"),
+          origin: "app_owned",
+          createdBy: "agent",
+          driver,
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId: worker,
+          nativeTaskRef: null,
+          prompt: "Review",
+          title: "Worker",
+          model: null,
+          status: "running",
+          result: null,
+          startedAt: recordsAt(1),
+          completedAt: null,
+          updatedAt: recordsAt(1),
+        },
+      });
+      const items = yield* store.listBotItems(botId);
+      assert.deepEqual(
+        items.slice(0, 3).map(({ threadId, bucket }) => [threadId, bucket]),
+        [
+          [failed, "needs_you"],
+          [worker, "in_progress"],
+          [waiting, "waiting"],
+        ],
+      );
+      assert.equal(items[2]?.pullRequests[0]?.state, "draft");
+      assert.lengthOf(
+        items.filter((item) => item.bucket === "done"),
+        20,
+      );
+      assert.notInclude(
+        items.map((item) => item.threadId),
+        done[0],
+      );
+      const at = recordsAt(30);
+      yield* store.apply({
+        id: EventId.make("event:board.message"),
+        type: "message.updated",
+        threadId: failed,
+        occurredAt: at,
+        payload: {
+          createdBy: "user",
+          creationSource: "web",
+          id: MessageId.make("board.message"),
+          threadId: failed,
+          runId: RunId.make("board.run.1"),
+          nodeId: NodeId.make("board.root"),
+          role: "user",
+          text: "  Remember UTC  \r\nMore details",
+          attachments: [],
+          streaming: false,
+          createdAt: at,
+          updatedAt: at,
+        },
+      });
+      assert.deepEqual(yield* store.getBotAutoTidyEligibility(botId, null), {
+        hasNewMessages: true,
+        hasActiveRun: false,
+        lastActivityAt: DateTime.formatIso(at),
+      });
+      assert.isFalse(
+        (yield* store.getBotAutoTidyEligibility(botId, DateTime.formatIso(at))).hasNewMessages,
+      );
+      yield* addRun(2, "completed");
+      assert.isFalse(
+        (yield* store.listBotItems(botId)).some((item) => item.bucket === "needs_you"),
+      );
+      yield* addRun(3, "queued");
+      assert.isTrue((yield* store.getBotAutoTidyEligibility(botId, null)).hasActiveRun);
+      const archived = recordsThreadCreated(ThreadId.make("board.archived"));
+      yield* store.apply({
+        ...archived,
+        payload: {
+          ...archived.payload,
+          botId,
+          archivedAt: at,
+          updatedAt: at,
+          readOnly: true,
+          settledAt: at,
+        },
+      });
+      const deleted = recordsThreadCreated(ThreadId.make("board.deleted"));
+      yield* store.apply({
+        ...deleted,
+        payload: { ...deleted.payload, botId, deletedAt: at },
+      });
+      const history = yield* store.listBotThreads(botId, failed);
+      assert.lengthOf(history, 25);
+      assert.include(history[0], {
+        id: failed,
+        isPrimary: true,
+        status: "queued",
+        latestMessageExcerpt: "Remember UTC",
+      });
+      assert.include(history.at(-1), {
+        id: archived.threadId,
+        archivedAt: DateTime.formatIso(at),
+        readOnly: true,
+        settled: true,
+        latestMessageExcerpt: null,
+      });
+    }),
+  );
   it.effect("recovers the command behind an abbreviated completion notice when it is unique", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;

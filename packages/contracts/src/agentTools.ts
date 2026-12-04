@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
+  BotId,
   ForwardCompatibleArray,
   ProjectId,
   ThreadId,
@@ -178,6 +179,7 @@ export const AgentToolsListInput = Schema.Struct({
   threadId: Schema.optional(ThreadId),
   /** Without a thread: what a new thread in this project gets. */
   projectId: Schema.optional(ProjectId),
+  botId: Schema.optional(BotId),
 });
 export type AgentToolsListInput = typeof AgentToolsListInput.Type;
 
@@ -185,6 +187,7 @@ export const AgentToolsMcpServer = Schema.Struct({
   name: McpServerName,
   /** Its command line or URL, never a secret. */
   summary: Schema.String,
+  transport: Schema.optionalKey(Schema.Literals(["stdio", "http"])),
   definedBy: Schema.Literals(["settings", "project"]),
   /** On before the thread's overrides apply. */
   settingsEnabled: Schema.Boolean,

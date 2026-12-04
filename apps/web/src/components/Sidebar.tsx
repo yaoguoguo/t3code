@@ -157,7 +157,7 @@ import {
   useQuietThreadShells,
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { primaryServerKeybindingsAtom } from "../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { environmentProjects } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
@@ -186,10 +186,12 @@ import {
   canMarkLatestRunUnread,
   isThreadTriageAction,
   threadActionRequiresOperate,
+  threadHasTitleSource,
 } from "./threadActionMenu.logic";
 import {
   applySidebarThreadDrop,
   filterSidebarV2VisibleThreads,
+  groupSidebarBots,
   groupSidebarThreadsByProject,
   sidebarFolderExpansionKeys,
   buildBulkTitleRegenerationContextMenuItem,
@@ -266,6 +268,7 @@ import {
 } from "./ui/combobox";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { SidebarBotsSection } from "./sidebar/SidebarBotsSection";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
 import {
@@ -375,6 +378,8 @@ type SidebarOptimisticDrop = {
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
+  /** Existing Bots own their threads even when the Bot itself is archived. */
+  readonly excludedBotKeys?: ReadonlySet<string>;
   /** Tasks linked environments run for a listed thread; they show under it. */
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
@@ -446,6 +451,7 @@ function useSidebarThreads(input: {
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly excludedBotKeys?: ReadonlySet<string>;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
   readonly departingThreadKey: string | null;
@@ -461,6 +467,7 @@ function useSidebarThreads(input: {
     connectedEnvironmentIds,
     optimisticDrop,
     threads,
+    excludedBotKeys,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
@@ -510,6 +517,7 @@ function useSidebarThreads(input: {
   const partition = partitionSidebarThreads({
     threads,
     scopedProjectKeys,
+    ...(excludedBotKeys === undefined ? {} : { excludedBotKeys }),
     delegatedUnderParent,
     serverConfigs,
     connectedEnvironmentIds,
@@ -609,6 +617,7 @@ function useSidebarThreads(input: {
       ...workingThreads,
       ...snoozedThreads,
       ...settledThreads,
+      ...partition.botOwnedThreads,
     ],
     settledVisibleCount,
     settledCount,
@@ -662,6 +671,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const {
     threads,
     scopedProjectKeys,
+    excludedBotKeys,
     delegatedUnderParent,
     serverConfigs,
     optimisticDrop,
@@ -674,6 +684,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const pinned: EnvironmentThreadShell[] = [];
   const active: EnvironmentThreadShell[] = [];
   const working: EnvironmentThreadShell[] = [];
+  const botOwnedThreads: EnvironmentThreadShell[] = [];
   const inbox = (thread: EnvironmentThreadShell, manuallyMoved = false) =>
     workingShelfEnabled &&
     (manuallyMoved ? isThreadWorking(thread) : inboxObservation.isWorking(thread))
@@ -687,6 +698,10 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
   for (const thread of visible) {
+    if (thread.botId != null && excludedBotKeys?.has(`${thread.environmentId}:${thread.botId}`)) {
+      botOwnedThreads.push(thread);
+      continue;
+    }
     const configLoaded = serverConfigs.has(thread.environmentId);
     const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
     if (optimisticDrop?.key === threadKey) {
@@ -755,6 +770,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
         firstValidTimestampMs(right.snoozedUntil ?? null),
     ),
     settledThreads: sortSettledThreads(settled),
+    botOwnedThreads,
     visibleThreads: visible,
     snoozeNow: preciseNow,
   };
@@ -1361,6 +1377,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   );
 
+  const sidebarBots = useAtomValue(
+    serverEnvironment.botsAcross(JSON.stringify(connectedEnvironmentIds)),
+  );
+  const sidebarBotGroups = groupSidebarBots(sidebarBots, listedThreads, scopedProjectKeys);
+  const sidebarBotKeys = new Set(
+    sidebarBots.map(({ environmentId, bot }) => `${environmentId}:${bot.id}`),
+  );
+  const botCreateProjectRef = resolveScopedNewThreadProjectRef({
+    shiftKey: false,
+    scopedProjectGroups,
+    viewed: newThreadContext.activeThread ?? newThreadContext.activeDraftThread,
+  });
   const {
     workingShelfEnabled,
     pinnedThreads,
@@ -1405,6 +1433,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     connectedEnvironmentIds,
     optimisticDrop,
     threads: listedThreads,
+    excludedBotKeys: sidebarBotKeys,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
@@ -2755,7 +2784,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           serverConfigs.get(thread.environmentId)?.environment.capabilities
             .threadAutoSettleOptOut === true;
         const isRegeneratingTitle = thread.titleRegeneration != null;
-        const isSettled = settledThreadKeysRef.current.has(threadKey);
+        const isSettled =
+          settledThreadKeysRef.current.has(threadKey) ||
+          (thread.botId != null &&
+            (thread.settledOverride === "settled" || thread.settledAt !== null));
         const isSnoozed = snoozedThreadKeysRef.current.has(threadKey);
         const isPinned = thread.pinnedAt != null;
         const snoozePresets = resolveSnoozePresets(
@@ -2794,6 +2826,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               isSnoozed,
               canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
               isRegeneratingTitle,
+              canRegenerateTitle: threadHasTitleSource(thread),
               isRunning: !threadRuntimeCanArchive(thread.runtime),
               hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
               canShareWithGuest: appAtomRegistry.get(
@@ -2945,7 +2978,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             openThreadHandoffDialog(threadRef);
             return;
           case "regenerate-title": {
-            if (isRegeneratingTitle) return;
+            if (isRegeneratingTitle || !threadHasTitleSource(thread)) return;
             const toast = titleRegenerationToast([
               await regenerateThreadTitle({
                 environmentId: threadRef.environmentId,
@@ -3438,6 +3471,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
+          <SidebarBotsSection
+            hidden={
+              isSearchingThreads || (scopedProjectKeys !== null && sidebarBotGroups.length === 0)
+            }
+            activeEnvironmentId={routeThreadRef?.environmentId ?? null}
+            activeRowKey={routeRowThreadKey}
+            groups={sidebarBotGroups}
+            hasBots={sidebarBots.length > 0}
+            scopedProjectRef={botCreateProjectRef}
+            revealActiveRow={revealActiveRow}
+            conversationActions={{
+              renamingKey: renamingThreadKey,
+              renamingTitle,
+              onTitleChange: setRenamingTitle,
+              onCommitRename: commitThreadRename,
+              onCancelRename: cancelThreadRename,
+              onContextMenu: handleThreadContextMenu,
+            }}
+          />
+          {!isSearchingThreads && sidebarBotGroups.length > 0 ? (
+            <div className="mb-1 flex items-center gap-2 px-2 text-xs font-medium text-sidebar-muted-foreground">
+              <span>
+                <T>Threads</T>
+              </span>
+              <span aria-hidden className="h-px flex-1 bg-sidebar-border/50" />
+            </div>
+          ) : null}
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <DndContext

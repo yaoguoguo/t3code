@@ -233,6 +233,8 @@ interface ScheduledTaskRow {
   readonly project_id: string;
   readonly thread_id: string | null;
   readonly thread_mode: string;
+  readonly bot_id: string | null;
+  readonly read_only: number;
   readonly workspace_strategy_json: string;
   readonly model_selection_json: string;
   readonly runtime_mode: string;
@@ -426,6 +428,8 @@ const decodeRow = Effect.fnUntraced(
       projectId: row.project_id,
       threadId: row.thread_id,
       threadMode: row.thread_mode,
+      botId: row.bot_id,
+      readOnly: row.read_only === 1,
       workspaceStrategy,
       modelSelection,
       runtimeMode: row.runtime_mode,
@@ -564,6 +568,8 @@ export const layer = Layer.effect(
         project_id,
         thread_id,
         thread_mode,
+        bot_id,
+        read_only,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -606,6 +612,8 @@ export const layer = Layer.effect(
         project_id,
         thread_id,
         thread_mode,
+        bot_id,
+        read_only,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -686,6 +694,8 @@ export const layer = Layer.effect(
           project_id,
           thread_id,
           thread_mode,
+          bot_id,
+          read_only,
           workspace_strategy_json,
           model_selection_json,
           runtime_mode,
@@ -711,6 +721,8 @@ export const layer = Layer.effect(
           ${task.projectId},
           ${task.threadId},
           ${scheduledTaskThreadMode(task)},
+          ${task.botId ?? null},
+          ${task.readOnly ? 1 : 0},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
           ${task.runtimeMode},
@@ -743,6 +755,8 @@ export const layer = Layer.effect(
             ELSE COALESCE(excluded.thread_id, NULLIF(scheduled_tasks.thread_id, ${unboundThreadId}))
           END,
           thread_mode = excluded.thread_mode,
+          bot_id = excluded.bot_id,
+          read_only = excluded.read_only,
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
@@ -922,6 +936,7 @@ export const layer = Layer.effect(
           UPDATE scheduled_tasks SET thread_id = ${threadId}
           WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
             AND project_id = ${task.projectId}
+            AND bot_id IS ${task.botId ?? null} AND read_only = ${task.readOnly ? 1 : 0}
             AND thread_id IS NULL AND thread_mode != 'new_thread'
         `;
         const shell = yield* threadManagement.getThreadShell(threadId);
@@ -1077,6 +1092,55 @@ export const layer = Layer.effect(
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
+        // Reject queued deliveries after pause, same-id recreation or trigger changes.
+        if (webhook !== undefined) {
+          const reason =
+            active.createdAt !== task.createdAt
+              ? "The task was replaced before this delivery ran."
+              : active.schedule.type !== "webhook"
+                ? "The task's trigger changed before this delivery ran."
+                : webhookPolicyBlock !== undefined
+                  ? webhookPolicyBlock
+                  : !active.enabled
+                    ? "The task was paused before this delivery ran."
+                    : null;
+          if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
+        }
+
+        if (active.botId != null) {
+          const [bot] = yield* sql<{
+            enabled: number;
+          }>`SELECT enabled FROM bots WHERE id = ${active.botId}`.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.mapError((cause) =>
+              taskError("Could not read the schedule's Bot status.", { taskId: task.id, cause }),
+            ),
+          );
+          if (bot?.enabled === 0) {
+            const reason = "The schedule's Bot is paused.";
+            if (webhook !== undefined) return yield* new WebhookDeliverySkipped({ reason });
+            if (trigger === "manual") return yield* taskError(reason, { taskId: task.id });
+            if (active.schedule.type === "once") {
+              yield* Effect.logDebug(reason, { taskId: task.id });
+            } else {
+              yield* rescheduleMissedRun(active, startedAt, reason);
+            }
+            return { task: active, threadId: null, dispatchFailed: false };
+          }
+        }
+        if (
+          trigger === "scheduled" &&
+          Option.isSome(parsedNextRunAt) &&
+          isMissedFixedTimeRun(active.schedule, parsedNextRunAt.value, startedAt)
+        ) {
+          yield* rescheduleMissedRun(
+            active,
+            startedAt,
+            "missed",
+            "Missed a scheduled run because the server was not running at that time.",
+          );
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
         // A thread that stays busy would otherwise collect one copy of the
         // prompt per interval. A failed read falls through to the normal send.
         if (
@@ -1097,20 +1161,6 @@ export const layer = Layer.effect(
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
-        }
-        // Reject queued deliveries after pause, same-id recreation or trigger changes.
-        if (webhook !== undefined) {
-          const reason =
-            active.createdAt !== task.createdAt
-              ? "The task was replaced before this delivery ran."
-              : active.schedule.type !== "webhook"
-                ? "The task's trigger changed before this delivery ran."
-                : webhookPolicyBlock !== undefined
-                  ? webhookPolicyBlock
-                  : !active.enabled
-                    ? "The task was paused before this delivery ran."
-                    : null;
-          if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
 
         if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
@@ -1181,7 +1231,10 @@ export const layer = Layer.effect(
         const result =
           active.threadId === null
             ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                validateBotBinding(active).pipe(
+                  Effect.andThen(
+                    resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy),
+                  ),
                   Effect.flatMap((workspaceStrategy) =>
                     threadLaunch.launch({
                       commandId,
@@ -1190,7 +1243,9 @@ export const layer = Layer.effect(
                       titleRenamed: true,
                       modelSelection: active.modelSelection,
                       runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
+                      interactionMode: active.readOnly === true ? "plan" : active.interactionMode,
+                      ...(active.botId == null ? {} : { botId: active.botId }),
+                      ...(active.readOnly === true ? { readOnly: true } : {}),
                       workspaceStrategy,
                       initialMessage: {
                         messageId,
@@ -1211,7 +1266,8 @@ export const layer = Layer.effect(
             : yield* Effect.exit(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
-                sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
+                validateBotBinding(active).pipe(
+                  Effect.andThen(sendBound(ThreadId.make(active.threadId), active.projectId, 2)),
                   Effect.as(ThreadId.make(active.threadId)),
                 ),
               );
@@ -1387,22 +1443,10 @@ export const layer = Layer.effect(
         const tasks = yield* listDueTasks(now).pipe(
           Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
         );
-        const due = tasks.flatMap((task) =>
-          task.nextRunAt === null ? [] : [{ task, dueAt: DateTime.makeUnsafe(task.nextRunAt) }],
-        );
         yield* Effect.forEach(
-          due,
-          ({ task, dueAt }) =>
-            Effect.suspend(() =>
-              isMissedFixedTimeRun(task.schedule, dueAt, now)
-                ? rescheduleMissedRun(
-                    task,
-                    now,
-                    "missed",
-                    "Missed a scheduled run because the server was not running at that time.",
-                  )
-                : runTask(task, "scheduled"),
-            ).pipe(
+          tasks,
+          (task) =>
+            runTask(task, "scheduled").pipe(
               Effect.catch((cause) =>
                 Effect.logWarning("Scheduled task run failed", { taskId: task.id, cause }),
               ),
@@ -1517,6 +1561,42 @@ export const layer = Layer.effect(
         }),
       );
 
+    const validateBotBinding = Effect.fn("ScheduledTaskService.validateBotBinding")(function* (
+      task: Pick<ScheduledTask, "id" | "botId" | "readOnly" | "threadId">,
+    ) {
+      if (task.botId != null) {
+        const rows =
+          yield* sql`SELECT id FROM bots WHERE id = ${task.botId} AND archived_at IS NULL`.pipe(
+            Effect.mapError((cause) =>
+              taskError("Could not validate the schedule's Bot.", { taskId: task.id, cause }),
+            ),
+          );
+        if (rows.length === 0)
+          return yield* taskError("The schedule's Bot does not exist or is archived.", {
+            taskId: task.id,
+          });
+      }
+      if (task.threadId !== null && (task.botId != null || task.readOnly === true)) {
+        const thread = yield* threadManagement
+          .getThreadShell(task.threadId)
+          .pipe(
+            Effect.mapError((cause) =>
+              taskError("Could not read the destination thread.", { taskId: task.id, cause }),
+            ),
+          );
+        if (
+          thread === null ||
+          (thread.botId ?? null) !== (task.botId ?? null) ||
+          (thread.readOnly === true) !== (task.readOnly === true)
+        ) {
+          return yield* taskError(
+            "Choose a destination with the same Bot and read-only setting, or start a new thread.",
+            { taskId: task.id },
+          );
+        }
+      }
+    });
+
     const requireDestinationThread = Effect.fn("ScheduledTaskService.requireDestinationThread")(
       function* (threadId: ThreadId, projectId: ProjectId, taskId: ScheduledTaskId) {
         const thread = yield* threadManagement
@@ -1571,6 +1651,8 @@ export const layer = Layer.effect(
       // keep their run history, and so real load failures propagate instead
       // of silently resetting an existing row.
       const existingTask = yield* findTask(id);
+      const botId = input.botId === undefined ? (existingTask?.botId ?? null) : input.botId;
+      const readOnly = input.readOnly ?? existingTask?.readOnly ?? false;
       const threadMode = resolveThreadMode(input, existingTask);
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
@@ -1580,6 +1662,7 @@ export const layer = Layer.effect(
         existingTask.projectId !== input.projectId &&
         keptThreadId === existingTask.threadId;
       const threadId = threadMode === "new_thread" || movedOffThread ? null : keptThreadId;
+      yield* validateBotBinding({ id, botId, readOnly, threadId });
       // An unchanged destination is not rechecked, so a task on an archived thread stays editable.
       if (threadId !== null && threadId !== existingTask?.threadId) {
         yield* requireDestinationThread(threadId, input.projectId, id);
@@ -1682,6 +1765,8 @@ export const layer = Layer.effect(
         projectId: input.projectId,
         threadId,
         threadMode,
+        botId,
+        readOnly,
         workspaceStrategy,
         modelSelection: input.modelSelection,
         runtimeMode: input.runtimeMode,

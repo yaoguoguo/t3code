@@ -123,6 +123,7 @@ import {
   PROVIDER_RETRY_BUDGET_MS,
 } from "@t3tools/provider-core/server/failure";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
+import { BotToolkit } from "../../mcp/toolkits/bot/tools.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import { ClaudeOrchestratorReplayHarness } from "./ClaudeAdapterV2.testkit.ts";
@@ -927,9 +928,11 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       ...Object.values(PreviewControlsToolkit.tools),
       ...Object.values(HtmlToolkit.tools),
       ...Object.values(MessageToolkit.tools),
+      ...Object.values(BotToolkit.tools),
     ]
       .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
       .map((tool) => `mcp__t3-code__${tool.name}`)
+      .concat("mcp__t3-code__bot_notify_primary")
       .sort();
 
     // regression: #32022 Claude Plan mode asks before every non-read-only MCP call
@@ -8175,7 +8178,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             text: "What did the app report?",
             attachments: [],
           }),
-          appContext: [{ key: "mcp_app_item-1", text: note, updatedAt: noteSetAt }],
+          appContext: [
+            { key: "mcp_app_item-1", text: note, updatedAt: noteSetAt },
+            { key: "bot_memory", text: "Prefer short release notes." },
+          ],
+          botInstructions: ordinal < 5 ? "You are the Build Bot." : "You are the Release Bot.",
         });
         return lastOffered();
       });
@@ -8213,7 +8220,19 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* Queue.take(harness.terminalReceipts);
       });
 
-      assert.include(yield* runTurn(0, "Created Jira issue PROJ-42"), "PROJ-42");
+      const first = yield* runTurn(0, "Created Jira issue PROJ-42");
+      assert.include(first, "PROJ-42");
+      assert.include(
+        first,
+        "<external_bot_memory>Prefer short release notes.</external_bot_memory>",
+      );
+      assert.notInclude(first, "You are the Build Bot.");
+      const systemAppend = () => {
+        const prompt = harness.getOpenedOptions()?.systemPrompt;
+        return typeof prompt === "object" && "append" in prompt ? (prompt.append ?? "") : "";
+      };
+      assert.include(systemAppend(), "You are the Build Bot.");
+      assert.notInclude(systemAppend(), "Prefer short release notes.");
       // A turn that does not complete may not have put the note in Claude's history.
       yield* harness.runtime.interruptTurn({
         providerThread: harness.providerThread,
@@ -8251,6 +8270,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* runTurn(5, "Created Jira issue PROJ-43"),
         `<external_mcp_app_item-1 updated_at="${noteSetAt}">Created Jira issue PROJ-43`,
       );
+      assert.include(systemAppend(), "You are the Release Bot.");
+      assert.notInclude(systemAppend(), "You are the Build Bot.");
+      yield* finishTurn(5);
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

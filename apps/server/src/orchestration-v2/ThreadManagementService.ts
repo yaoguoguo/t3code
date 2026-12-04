@@ -10,6 +10,7 @@ import type {
   ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
 import {
+  type BotId,
   type ChatAttachment,
   CommandId,
   isDelegatedAppThread,
@@ -99,15 +100,23 @@ export function withCreationProvenance(
         delegatedFrom: _delegatedFrom,
         initialMessage: _initialMessage,
         workflowRun: _workflowRun,
+        botId: _botId,
+        readOnly: _readOnly,
         ...rest
       } = command;
       return { ...rest, ...provenance };
     }
-    case "message.dispatch":
+    case "message.dispatch": {
+      const { botNotification: _botNotification, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
     case "thread.fork":
     case "thread.merge_back":
-    case "delegated_task.request":
       return { ...command, ...provenance };
+    case "delegated_task.request": {
+      const { botId: _botId, toolOverrides: _toolOverrides, ...rest } = command;
+      return { ...rest, ...provenance };
+    }
     default:
       return command;
   }
@@ -163,6 +172,7 @@ export interface ThreadManagementSendInput {
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly text: string;
+  readonly titleSeed?: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
   readonly mode: ThreadManagementSendMode;
@@ -497,6 +507,12 @@ export interface ThreadManagementServiceShape {
   readonly sendToThread: (
     input: ThreadManagementSendInput,
   ) => Effect.Effect<ThreadManagementSendResult, ThreadManagementFailure>;
+  readonly postBotNotification: (
+    input: Pick<ThreadManagementSendInput, "commandId" | "threadId" | "messageId" | "text"> & {
+      readonly senderThreadId?: ThreadId;
+      readonly botId: BotId;
+    },
+  ) => Effect.Effect<void, ThreadManagementFailure>;
   /** Stores what the thread's running turn returns, once it fits the schema that turn declared. */
   readonly submitRunOutput: (input: {
     readonly threadId: ThreadId;
@@ -798,6 +814,7 @@ const make = Effect.gen(function* () {
               ),
             );
       case "message.dispatch":
+        if (command.botNotification !== undefined) return Effect.void;
         return orchestrator.getThreadRecords(command.threadId, []).pipe(
           Effect.flatMap((projection) =>
             assertProviderInstanceEnabled({
@@ -973,6 +990,7 @@ const make = Effect.gen(function* () {
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
       text: input.text,
+      ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
       attachments: input.attachments,
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
       ...(input.freshContext ? { freshContext: true } : {}),
@@ -2028,6 +2046,21 @@ const make = Effect.gen(function* () {
     getThreadLinkMetadata: orchestrator.getThreadLinkMetadata,
     listProjectThreads,
     sendToThread,
+    postBotNotification: Effect.fn("ThreadManagementService.postBotNotification")(
+      function* (input) {
+        const { botId, ...message } = input;
+        const isSystem = message.senderThreadId === undefined;
+        yield* dispatch({
+          ...message,
+          type: "message.dispatch",
+          botNotification: botId,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: isSystem ? "system" : "agent",
+          creationSource: isSystem ? "server" : "mcp",
+        });
+      },
+    ),
     submitRunOutput,
     assertProviderInstanceEnabled,
     isProviderInstanceEnabledForProject,

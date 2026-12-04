@@ -87,6 +87,7 @@ import {
   TextSearchIcon,
   UserPlusIcon,
   WorkflowIcon,
+  BotIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
@@ -137,6 +138,8 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { useWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
+import { useOpenBotChat } from "./bots/useOpenBotChat";
+import { openCreateBotDialog, useBotCreateTargets } from "./bots/CreateBotDialog";
 import { useStartTriage } from "../hooks/useStartTriage";
 import { pickTriageEnvironment } from "../lib/triageTarget";
 import { useNewProject } from "../hooks/useNewProject";
@@ -552,6 +555,17 @@ function OpenCommandPaletteDialog(props: {
         : null;
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(referenceThreadRef);
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
+  const bots = useAtomValue(
+    serverEnvironment.openableBotsAcross(
+      JSON.stringify(
+        environments
+          .filter((environment) => environment.connection.phase === "connected")
+          .map((environment) => environment.environmentId),
+      ),
+    ),
+  );
+  const openBotChat = useOpenBotChat();
+  const botCreateTargets = useBotCreateTargets();
   const activeThreadServerConfig = useServerConfigs().get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
@@ -1875,6 +1889,44 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
+  actionItems.push({
+    kind: "action",
+    value: "action:bots",
+    searchTerms: ["bot", "bots", "soul", "memory"],
+    title: gt`Open bots`,
+    icon: <BotIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({ to: "/bots" });
+    },
+  });
+  if (botCreateTargets.length > 0) {
+    actionItems.push({
+      kind: "action",
+      value: "action:new-bot",
+      searchTerms: ["bot", "create", "soul"],
+      title: gt`New bot`,
+      icon: <BotIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openCreateBotDialog({
+          environmentId: activeThread?.environmentId ?? currentProjectEnvironmentId ?? undefined,
+        });
+      },
+    });
+  }
+  for (const { environmentId, bot } of deferredQuery.trim() ? bots : []) {
+    const environment = environments.find((entry) => entry.environmentId === environmentId)?.label;
+    actionItems.push({
+      kind: "action",
+      value: `action:bot:${JSON.stringify([environmentId, bot.id])}`,
+      searchTerms: ["bot", "chat", bot.name, environment ?? ""],
+      title: gt`Open chat for ${{ name: bot.name }}`,
+      ...(environment === undefined ? {} : { description: environment }),
+      icon: <BotIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await openBotChat(environmentId, bot.id);
+      },
+    });
+  }
   if (workflowsReachable) {
     actionItems.push({
       kind: "action",

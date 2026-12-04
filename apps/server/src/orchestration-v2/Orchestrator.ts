@@ -4313,6 +4313,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       branch: command.branch,
       worktreePath: command.worktreePath,
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
+      ...(command.botId === undefined ? {} : { botId: command.botId }),
+      ...(command.readOnly === undefined ? {} : { readOnly: command.readOnly }),
       activeProviderThreadId: null,
       pullRequests: [],
       ...(command.linkOrigin === undefined ? {} : { linkOrigin: command.linkOrigin }),
@@ -7684,6 +7686,76 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    if (command.botNotification !== undefined) {
+      const isSystem = command.createdBy === "system" && command.creationSource === "server";
+      if (
+        projection.thread.botId !== command.botNotification ||
+        projection.thread.deletedAt !== null ||
+        projection.thread.archivedAt !== null ||
+        (!isSystem &&
+          (command.senderThreadId === undefined || command.senderThreadId === command.threadId))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The Bot's primary thread is unavailable.",
+        });
+      }
+      const now = yield* DateTime.now;
+      const notification = {
+        source: { kind: "system" },
+        outcome: "updated",
+        summary: command.text,
+      } as const;
+      const emitEvent = emit(events, command);
+      yield* emitEvent({
+        type: "message.updated",
+        threadId: command.threadId,
+        occurredAt: now,
+        payload: {
+          id: command.messageId,
+          threadId: command.threadId,
+          runId: null,
+          nodeId: null,
+          role: "system",
+          text: command.text,
+          attachments: [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+          createdBy: isSystem ? "system" : "agent",
+          creationSource: isSystem ? "server" : "mcp",
+          ...(command.senderThreadId === undefined
+            ? {}
+            : { senderThreadId: command.senderThreadId }),
+          notification,
+        },
+      });
+      yield* emitEvent({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        occurredAt: now,
+        payload: {
+          id: idAllocator.derive.userTurnItem({ messageId: command.messageId }),
+          type: "notification",
+          threadId: command.threadId,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: yield* nextTurnItemOrdinal(projection),
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          ...notification,
+        },
+      });
+      return;
+    }
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (
@@ -7959,9 +8031,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // keeps that name instead of a title generated from a terse prompt such as "work on this".
     const seedsUntitledThread =
       command.titleSeed !== undefined &&
-      (yield* projectionStore.getMessageCount(command.threadId).pipe(mapDispatchError(command))) ===
-        0 &&
-      !hasTitleSetBeforeFirstMessage(projection.thread, command.titleSeed);
+      !hasTitleSetBeforeFirstMessage(projection.thread, command.titleSeed) &&
+      (yield* projectionStore
+        .getMessageCount(
+          command.threadId,
+          // Bot notifications may arrive before the user has started the conversation.
+          projection.thread.botId != null ? { userAuthoredOnly: true } : undefined,
+        )
+        .pipe(mapDispatchError(command))) === 0;
     if (
       !isNativeMaintenanceCommand(command) &&
       (seedsUntitledThread ||
@@ -10558,6 +10635,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
+        ...(command.botId === undefined ? {} : { botId: command.botId }),
+        ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
       };
       const task: OrchestrationV2Subagent = {
@@ -17036,7 +17115,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
-        yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
+        if (dispatched.botNotification === undefined) {
+          yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
+        }
         break;
       }
       case "notification.delivery.accept":

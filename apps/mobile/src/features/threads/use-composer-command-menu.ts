@@ -1,4 +1,5 @@
 import { threadPullRequestKeyOf } from "@t3tools/client-runtime/thread-pull-requests";
+import { formatComposerBotMention, matchComposerBots } from "@t3tools/client-runtime/bots";
 import * as Dialog from "../../components/ui/Dialog";
 import type {
   EnvironmentId,
@@ -64,6 +65,8 @@ import { useEffect, useState } from "react";
 
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import {
   useComposerPathSearch,
   useComposerPullRequestSearch,
@@ -253,6 +256,8 @@ export function resolveComposerCommandSelection(input: {
     replacement = `/${item.command.name} `;
   } else if (item.type === "model") {
     replacement = `${formatComposerModelMention(item.option.selection.instanceId, item.option.selection.model)} `;
+  } else if (item.type === "bot") {
+    replacement = `${formatComposerBotMention(item.slug)} `;
   }
   return replaceTextRange(draftMessage, trigger.rangeStart, trigger.rangeEnd, replacement);
 }
@@ -382,6 +387,11 @@ export function useComposerCommandMenu({
     query: trigger?.kind === "pull-request" ? trigger.query : null,
   });
 
+  const bots = useEnvironmentQuery(
+    environmentId !== null && trigger?.kind === "path"
+      ? serverEnvironment.botsLive({ environmentId, input: {} })
+      : null,
+  );
   const items = ((): ComposerCommandItem[] => {
     if (!trigger) return [];
 
@@ -557,6 +567,13 @@ export function useComposerCommandMenu({
           ? buildComposerModelItems(modelOptions, trigger.query, modelProviders)
           : [];
       return [
+        ...matchComposerBots(bots.data?.bots ?? [], trigger.query).map((bot) => ({
+          id: `bot:${bot.id}`,
+          type: "bot" as const,
+          slug: bot.slug,
+          label: bot.name,
+          description: gt`Bot`,
+        })),
         ...threadItems,
         ...environmentItems,
         ...modelItems,

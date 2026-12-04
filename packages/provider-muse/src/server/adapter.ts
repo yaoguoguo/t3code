@@ -1,4 +1,5 @@
 import { MspError, type ProcessExit, type SendUserTurnOptions } from "@muse-code/sdk";
+import { promptWithBotContext } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
   MUSE_DEFAULT_MODEL,
   ProviderDriverKind,
@@ -2115,7 +2116,13 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           turnInput.message.creationSource === "provider";
         const adopted = continuation ? wake : undefined;
         const effort = continuation ? undefined : yield* selectionEffort(turnInput.modelSelection);
-        const parts = compact || continuation ? [] : yield* prompt(turnInput.message);
+        const parts =
+          compact || continuation
+            ? []
+            : yield* prompt({
+                ...turnInput.message,
+                text: promptWithBotContext(turnInput.message.text, turnInput),
+              });
         const targetModel = continuation
           ? undefined
           : yield* resolveModel(turnInput.modelSelection);

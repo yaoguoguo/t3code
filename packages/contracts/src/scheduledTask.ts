@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import {
+  BotId,
   CommandId,
   ForwardCompatibleArray,
   IsoDateTime,
@@ -259,6 +260,8 @@ export const ScheduledTask = Schema.Struct({
   schedule: ScheduledTaskSchedule,
   projectId: ProjectId,
   threadId: Schema.NullOr(ThreadId),
+  botId: Schema.optional(Schema.NullOr(BotId)),
+  readOnly: Schema.optional(Schema.Boolean),
   threadMode: Schema.optional(ScheduledTaskThreadMode),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
@@ -303,6 +306,8 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   projectId: ProjectId,
   /** Omitted or null: keep the stored thread, which a first run may have bound since the form opened. */
   threadId: Schema.optional(Schema.NullOr(ThreadId)),
+  botId: Schema.optional(Schema.NullOr(BotId)),
+  readOnly: Schema.optional(Schema.Boolean),
   /** True with no `threadId`: the user cleared the thread, so the next run starts one. */
   unbindThread: Schema.optional(Schema.Boolean),
   /** Omitted: keep the stored mode, or derive it from `threadId` for a new or rebound task. */

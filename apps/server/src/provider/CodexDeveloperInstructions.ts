@@ -11,6 +11,35 @@ import {
 /** Codex silently truncates additionalContext values over 1,000 tokens, counted as UTF-8 bytes / 4. */
 export const CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES = 4_000;
 
+export function chunkCodexContext(
+  key: string,
+  kind: V2TurnStartParams__AdditionalContextEntry["kind"],
+  text: string,
+): Array<[string, V2TurnStartParams__AdditionalContextEntry]> {
+  const max = 3_800;
+  const numbered = key === "t3_bot_instructions";
+  if (!numbered && Buffer.byteLength(text) <= max) return [[key, { kind, value: text }]];
+  const chunks: string[] = [];
+  let start = 0;
+  let end = 0;
+  let bytes = 0;
+  for (const point of text) {
+    const size = Buffer.byteLength(point);
+    if (bytes + size > max) {
+      chunks.push(text.slice(start, end));
+      start = end;
+      bytes = 0;
+    }
+    end += point.length;
+    bytes += size;
+  }
+  chunks.push(text.slice(start));
+  return chunks.map((value, index) => [
+    `${key}_${String(index + 1).padStart(2, "0")}`,
+    { kind, value },
+  ]);
+}
+
 export interface T3CodeToolAvailability {
   readonly browser: boolean;
   readonly device: boolean;

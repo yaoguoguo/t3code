@@ -11,6 +11,7 @@ import {
   AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  BotId,
   AuthProvidersManageScope,
   type ManagedPolicySummary,
   type WorkflowRun,
@@ -139,6 +140,11 @@ import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolve
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
+import * as BotService from "./bots/BotService.ts";
+import * as BotItemsService from "./bots/BotItemsService.ts";
+import * as BotWaitsService from "./bots/BotWaitsService.ts";
+import * as FeishuBotService from "./bots/feishu/FeishuBotService.ts";
+import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -1041,6 +1047,11 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
   Layer.mock(ReviewService.ReviewService)({}),
   Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
+  Layer.mock(BotService.BotService)({}),
+  Layer.mock(BotItemsService.BotItemsService)({}),
+  Layer.mock(BotWaitsService.BotWaitsService)({}),
+  Layer.mock(FeishuBotService.FeishuBotService)({}),
+  Layer.mock(TextGeneration.TextGeneration)({}),
   Workflows.layerDisabled,
   Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
@@ -3229,6 +3240,115 @@ const layerWorkflowRpcTest = Layer.mergeAll(
   Layer.fresh(layerConfigSources),
   Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
   Layer.mock(ServerBrowser.ServerBrowser)({}),
+);
+
+const toolsRpcs = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<
+      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+      typeof WS_METHODS.toolsList
+    > => tag !== WS_METHODS.toolsList,
+  ),
+);
+
+it.effect("tools.list layers Bot overrides over the Bot's default project", () =>
+  Effect.gen(function* () {
+    const botId = BotId.make("tool-bot");
+    const defaultProjectId = ProjectId.make("bot-project");
+    const scopes = [AuthOrchestrationReadScope];
+    const client = yield* RpcTest.makeClient(toolsRpcs).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("bot-tools"),
+            subject: "bot-tools",
+            method: "browser-session-cookie",
+            scopes,
+          },
+          {},
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerUnusedConfigRpcServices,
+              Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+              Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+              Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+              Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+              Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                namedProjectsRoot: "/unused",
+              }),
+              Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+              Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+              Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+              Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+              Layer.mock(ProjectService.ProjectService)({
+                getById: () => Effect.succeedNone,
+              }),
+              Layer.mock(BotService.BotService)({
+                findSummary: (id) =>
+                  Effect.succeed(
+                    id === botId
+                      ? {
+                          id,
+                          name: "Tool bot",
+                          slug: "tool-bot",
+                          defaultProjectId,
+                          modelSelection: null,
+                          runtimeMode: null,
+                          interactionMode: null,
+                          primaryThreadId: null,
+                          archivedAt: null,
+                          createdAt: "2026-01-01T00:00:00.000Z",
+                          updatedAt: "2026-01-01T00:00:00.000Z",
+                          toolOverrides: { mcpServers: { tracker: false } },
+                        }
+                      : undefined,
+                  ),
+              }),
+              ServerSettings.layerTest({
+                projectSettingsOverrides: {
+                  [defaultProjectId]: {
+                    mcpServers: {
+                      tracker: {
+                        enabled: true,
+                        transport: { type: "stdio", command: "tracker-mcp", args: [], env: [] },
+                      },
+                    },
+                  },
+                },
+              }),
+            ),
+          ),
+          Layer.merge(RpcAuthorization.layer(scopes)),
+        ),
+      ),
+    );
+    const listed = yield* client[WS_METHODS.toolsList]({ botId });
+    assert.deepEqual(listed.mcpServers, [
+      {
+        name: "tracker",
+        definedBy: "project",
+        settingsEnabled: true,
+        enabled: false,
+        transport: "stdio",
+        summary: "tracker-mcp",
+      },
+    ]);
+    assert.deepEqual(
+      (yield* client[WS_METHODS.toolsList]({ botId: BotId.make("missing") })).mcpServers,
+      [],
+    );
+    assert.deepEqual(
+      (yield* client[WS_METHODS.toolsList]({ botId, projectId: ProjectId.make("other") }))
+        .mcpServers,
+      [],
+    );
+  }).pipe(Effect.provide(layerWorkflowRpcTest)),
 );
 
 /** A client for the ACP Registry RPCs; `calls` records what reached the agent or the catalog. */

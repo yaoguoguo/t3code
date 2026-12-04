@@ -23,6 +23,8 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import { isBotRevisionPath } from "../bots/BotFiles.ts";
+import { ServerConfig } from "../config.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
@@ -174,6 +176,9 @@ export const make = Effect.gen(function* () {
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
   const isServerInternalPath = yield* makeIsServerInternalPath;
+  const { botsDir } = yield* ServerConfig;
+  const resolveBotsRoot = () =>
+    Effect.promise(() => NodeFSP.realpath(botsDir).catch(() => path.resolve(botsDir)));
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
   const toHostPath = (requestedPath: string) =>
@@ -406,7 +411,10 @@ export const make = Effect.gen(function* () {
     };
     const realTargetPath = target.realTargetPath;
     if (realTargetPath === null) return absentResult;
-    if (yield* isServerInternalPath(realTargetPath)) {
+    if (
+      isBotRevisionPath(path, yield* resolveBotsRoot(), realTargetPath) ||
+      (yield* isServerInternalPath(realTargetPath))
+    ) {
       return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
         workspaceRoot: input.cwd,
         relativePath: input.relativePath,
@@ -574,6 +582,7 @@ export const make = Effect.gen(function* () {
     });
     // The path as named is checked too: a `.git/config` symlink resolves away the `.git`.
     const namedTargetPath = path.join(realWorkspaceRoot, ...segments);
+    const botsRoot = yield* resolveBotsRoot();
     const inGitFolder = Effect.fn("WorkspaceFileSystem.inGitFolder")((checkedPath: string) =>
       Effect.tryPromise({
         try: () => isInGitFolder(checkedPath),
@@ -590,6 +599,8 @@ export const make = Effect.gen(function* () {
     );
     if (
       !isInsideRealRoot(realWorkspaceRoot, realTargetPath) ||
+      isBotRevisionPath(path, botsRoot, realTargetPath) ||
+      isBotRevisionPath(path, botsRoot, namedTargetPath) ||
       (yield* inGitFolder(realTargetPath)) ||
       (yield* inGitFolder(namedTargetPath))
     ) {

@@ -12,7 +12,7 @@ import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3too
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
-import type { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import {
   CircleAlertIcon,
   CircleCheckIcon,
@@ -24,6 +24,7 @@ import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings
 import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
+import { serverEnvironment } from "../state/server";
 import { environmentThreadShells } from "../state/threads";
 import {
   hasDesktopNotifications,
@@ -38,6 +39,7 @@ import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.
 import {
   createThreadNotificationGate,
   isSnoozedForNotification,
+  shouldNotifyForBot,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -136,6 +138,14 @@ export function startThreadNotifications(
     kind: ThreadNotificationKind,
   ) => {
     const { thread, status } = state;
+    if (thread.botId != null) {
+      const snapshot = registry.get(serverEnvironment.botsLive({ environmentId, input: {} }));
+      const bot = AsyncResult.getOrElse(snapshot, () => null)?.bots.find(
+        ({ id }) => id === thread.botId,
+      );
+      const category = status === "failed" || status === "limited" ? "failed" : kind;
+      if (!shouldNotifyForBot(category, bot?.notifications)) return;
+    }
     if (
       registry
         .get(environmentThreadShells.hiddenThreadKeysAtom)
@@ -157,7 +167,7 @@ export function startThreadNotifications(
                 ? m(msg("Guest request"))
                 : m(msg("Input needed"));
     if (hasNotificationSound(mode)) {
-      void playNotificationSound(kind, () =>
+      void playNotificationSound(kind === "completion" ? "completion" : "input", () =>
         hasNotificationSound(getClientSettings().notificationMode),
       );
     }
@@ -324,6 +334,7 @@ export function startThreadNotifications(
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
+    let unmountBots: (() => void) | undefined;
     const unsubscribeShell = registry.subscribe(
       environmentShell.stateValueAtom(environmentId),
       (shell) => {
@@ -332,6 +343,14 @@ export function startThreadNotifications(
             ? shell.snapshot.value.threads
             : null;
         if (threads !== null) {
+          if (threads.some(({ botId }) => botId != null)) {
+            unmountBots ??= registry.mount(
+              serverEnvironment.botsLive({ environmentId, input: {} }),
+            );
+          } else {
+            unmountBots?.();
+            unmountBots = undefined;
+          }
           observeThreads(environmentId, entry, threads);
           return;
         }
@@ -352,6 +371,7 @@ export function startThreadNotifications(
       reobserve,
     );
     entry.unsubscribe = () => {
+      unmountBots?.();
       unsubscribeShell();
       unsubscribeRequests();
       unsubscribeDelegated();

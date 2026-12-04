@@ -8,6 +8,7 @@ import { extractJsonObject } from "@t3tools/shared/schemaJson";
 import type { ProviderTextGeneration } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
+  buildBotMemoryTidyPrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
   buildReviewGuidePrompt,
@@ -202,6 +203,15 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
   });
 
   return {
+    tidyBotMemory: Effect.fn(`${name}.tidyBotMemory`)(function* (input) {
+      const { topicFileUpdates, ...result } = yield* run({
+        operation: "tidyBotMemory",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        ...buildBotMemoryTidyPrompt(input),
+      });
+      return topicFileUpdates.length === 0 ? result : { ...result, topicFileUpdates };
+    }),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

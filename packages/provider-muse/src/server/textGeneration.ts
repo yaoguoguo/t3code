@@ -30,6 +30,7 @@ import {
 } from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   buildBranchNamePrompt,
+  buildBotMemoryTidyPrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
   buildThreadTitlePrompt,
@@ -395,6 +396,13 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = () =>
     Effect.fail(investigationUnsupported("generateReviewGuide", "Muse Code"));
   return {
+    tidyBotMemory: Effect.fn("MuseTextGeneration.tidyBotMemory")(function (input) {
+      return runMuseJson({
+        operation: "tidyBotMemory",
+        modelSelection: input.modelSelection,
+        ...buildBotMemoryTidyPrompt(input),
+      });
+    }),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

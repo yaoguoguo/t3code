@@ -14,6 +14,7 @@ import { assert, it, vi } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   ChatAttachmentId,
+  BotId,
   ComposerContextId,
   type ChatAttachment,
   CommandId,
@@ -58,6 +59,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
+import * as BotService from "../bots/BotService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -345,6 +347,8 @@ function makeHarness(options: HarnessOptions = {}) {
   );
   return {
     layer: Layer.mergeAll(
+      layerOrchestrator,
+      layerProjectedProjects,
       layerLaunch,
       layerRegistry,
       layerThreadManagement,
@@ -363,6 +367,240 @@ function makeHarness(options: HarnessOptions = {}) {
     closeTerminal,
   };
 }
+
+it.effect("opens a single primary Bot thread concurrently and replaces it after archiving", () =>
+  Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const { bot } = yield* bots.upsert({
+      name: "Build Bot",
+      defaultProjectId: projectId,
+      modelSelection,
+    });
+    const beforePrimary = yield* bots.createThread({ botId: bot.id });
+    assert.isNull(beforePrimary.bot.primaryThreadId);
+    const opened = yield* Effect.all(
+      [bots.openPrimaryThread({ botId: bot.id }), bots.openPrimaryThread({ botId: bot.id })],
+      { concurrency: "unbounded" },
+    );
+    const [first, second] = opened;
+    assert.deepEqual(opened.map((result) => result.created).sort(), [false, true]);
+    assert.equal(first.threadId, second.threadId);
+    assert.notEqual(first.threadId, beforePrimary.threadId);
+    assert.equal((yield* threads.getThreadShell(first.threadId))?.botId, bot.id);
+    const secondary = yield* bots.createThread({ botId: bot.id, projectId });
+    assert.notEqual(secondary.threadId, first.threadId);
+    assert.equal((yield* threads.getThreadShell(secondary.threadId))?.botId, bot.id);
+    assert.equal((yield* bots.get({ botId: bot.id })).bot.primaryThreadId, first.threadId);
+    yield* threads.postBotNotification({
+      botId: bot.id,
+      commandId: CommandId.make("bot:notification"),
+      messageId: MessageId.make("bot:notification"),
+      senderThreadId: secondary.threadId,
+      threadId: first.threadId,
+      text: "Requires attention.",
+    });
+    const primary = yield* threads.getThreadRecords(first.threadId, [
+      "messages",
+      "runs",
+      "turnItems",
+    ]);
+    assert.lengthOf(primary.runs, 0);
+    assert.include(primary.messages[0]!, {
+      senderThreadId: secondary.threadId,
+      text: "Requires attention.",
+    });
+    assert.include(primary.turnItems[0]!, { type: "notification", summary: "Requires attention." });
+    yield* threads.dispatch({
+      type: "thread.archive",
+      commandId: CommandId.make("archive:bot-primary"),
+      threadId: first.threadId,
+    });
+    const replacement = yield* bots.openPrimaryThread({ botId: bot.id });
+    assert.isTrue(replacement.created);
+    assert.notEqual(replacement.threadId, first.threadId);
+    assert.equal((yield* bots.get({ botId: bot.id })).bot.primaryThreadId, replacement.threadId);
+    assert.equal((yield* threads.getThreadShell(replacement.threadId))?.botId, bot.id);
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("generates a title from the first message in primary and separate Bot chats", () =>
+  Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const titles = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+    const { bot } = yield* bots.upsert({
+      name: "Build Bot",
+      defaultProjectId: projectId,
+      modelSelection,
+    });
+    const primary = yield* bots.openPrimaryThread({ botId: bot.id });
+    const separate = yield* bots.createThread({ botId: bot.id });
+    yield* threads.postBotNotification({
+      botId: bot.id,
+      commandId: CommandId.make("title:notification"),
+      messageId: MessageId.make("message:notification"),
+      senderThreadId: separate.threadId,
+      threadId: primary.threadId,
+      text: "The build needs your attention.",
+    });
+    for (const [chat, text] of [
+      [primary, "Review the build"],
+      [separate, "Plan the release"],
+    ] as const) {
+      const { threadId } = chat;
+      const { thread } = yield* threads.getThreadProjection(threadId);
+      assert.equal(thread.title, "New thread");
+      assert.isUndefined(thread.titleRenamed);
+      const commandId = CommandId.make(`title:${threadId}`);
+      const messageId = MessageId.make(`message:${threadId}`);
+      if (chat === primary) {
+        yield* threads.dispatch({
+          type: "message.dispatch",
+          commandId,
+          threadId,
+          messageId,
+          titleSeed: text,
+          text,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "defer_start" },
+        });
+      } else {
+        yield* threads.sendToThread({
+          projectId,
+          commandId,
+          threadId,
+          messageId,
+          titleSeed: text,
+          text: `[Feishu p2p message]\n${text}`,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "server",
+          mode: "queue",
+        });
+      }
+      const accepted = yield* threads.getThreadProjection(threadId);
+      assert.equal(accepted.thread.titleRegeneration?.requestId, commandId);
+      yield* titles.execute({
+        threadId,
+        requestId: commandId,
+        kind: { type: "initial", messageId },
+      });
+      assert.equal((yield* threads.getThreadProjection(threadId)).thread.title, `About: ${text}`);
+      assert.include(yield* threads.getThreadShell(threadId), {
+        title: `About: ${text}`,
+        titleRenamed: false,
+      });
+    }
+  }).pipe(
+    Effect.provide(
+      makeHarness({
+        generateTitle: ({ message }) =>
+          Effect.succeed({ title: `About: ${message.split("\n").at(-1)}` }),
+      }).layer,
+    ),
+  ),
+);
+
+it.effect("includes a bounded user excerpt in the shell for a legacy Bot title", () =>
+  Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const { bot } = yield* bots.upsert({
+      name: "Build Bot",
+      defaultProjectId: projectId,
+      modelSelection,
+    });
+    const { threadId } = yield* bots.createThread({ botId: bot.id });
+    yield* threads.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("legacy-bot:rename"),
+      threadId,
+      title: bot.name,
+    });
+    yield* threads.sendToThread({
+      projectId,
+      commandId: CommandId.make("legacy-bot:send"),
+      threadId,
+      messageId: MessageId.make("legacy-bot:message"),
+      text: `[Feishu p2p message]\nReview CI\n${"long text ".repeat(100)}`,
+      attachments: [],
+      createdBy: "user",
+      creationSource: "server",
+      mode: "queue",
+    });
+    assert.include((yield* threads.getThreadShell(threadId))?.latestVisibleMessage, {
+      role: "user",
+      text: "Review CI",
+    });
+    yield* threads.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("legacy-bot:custom-title"),
+      threadId,
+      title: "Build review",
+    });
+    assert.isNull((yield* threads.getThreadShell(threadId))?.latestVisibleMessage);
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect(
+  "projects a read-only thread and only reads recent conversation from live Bot threads",
+  () =>
+    Effect.gen(function* () {
+      const launch = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      const botId = BotId.make("look-around");
+      const { threadId } = yield* launch.launch({
+        ...launchInput({ command: "bot-look-around", thread: "bot-look-around" }),
+        botId,
+        readOnly: true,
+        interactionMode: "plan",
+        initialMessage: {
+          messageId: MessageId.make("look-around:message"),
+          text: "Newest 😀😀😀",
+          attachments: [],
+        },
+      });
+      assert.include(yield* threads.getThreadShell(threadId), { botId, readOnly: true });
+      const excerpts = yield* projection.listBotRecentConversation(botId, null, 16);
+      assert.equal(excerpts, "user: Newest ");
+      assert.equal(yield* projection.listBotRecentConversation(BotId.make("other"), null), "");
+      assert.equal(
+        yield* projection.listBotRecentConversation(botId, "2099-01-01T00:00:00.000Z"),
+        "",
+      );
+    }).pipe(
+      Effect.provide(
+        ProjectionStore.layer.pipe(
+          Layer.provide(NodeCrypto.layer),
+          Layer.provideMerge(makeHarness().layer),
+        ),
+      ),
+    ),
+);
+
+it("does not let client provenance inject a Bot binding", () => {
+  const { workspaceStrategy: _workspaceStrategy, ...input } = launchInput({
+    command: "untrusted-bot-binding",
+    thread: "plain-thread",
+  });
+  const command = ThreadManagement.withCreationProvenance(
+    {
+      ...input,
+      type: "thread.create",
+      branch: null,
+      worktreePath: null,
+      botId: BotId.make("bot-1"),
+      readOnly: true,
+    },
+    { createdBy: "user", creationSource: "web" },
+  );
+  assert.notProperty(command, "botId");
+  assert.notProperty(command, "readOnly");
+});
 
 function launchInput(input: {
   readonly command: string;

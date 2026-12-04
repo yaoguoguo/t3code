@@ -2,10 +2,11 @@ import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type {
-  ManagedPolicyDocument,
-  ProviderDriverKind,
-  ProviderReplayTranscript,
+import {
+  BotError,
+  type ManagedPolicyDocument,
+  type ProviderDriverKind,
+  type ProviderReplayTranscript,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -26,6 +27,10 @@ import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ThreadManagementService from "../ThreadManagementService.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
+import * as BotService from "../../bots/BotService.ts";
+import * as BotItemsService from "../../bots/BotItemsService.ts";
+import * as BotWaitsService from "../../bots/BotWaitsService.ts";
+import * as BotWaitPullRequestProbe from "../../bots/BotWaitPullRequestProbe.ts";
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
@@ -156,6 +161,7 @@ export function makeReplayServerConfig(
       worktreesDir,
       worktreeCheckoutCacheDir: path.join(providerStatusCacheDir, "worktree-checkouts"),
       workflowsDir: path.join(baseDir, "workflows"),
+      botsDir: path.join(baseDir, "bots"),
       attachmentsDir,
       browserArtifactsDir: path.join(stateDir, "browser-artifacts"),
       environmentThemesDir,
@@ -313,7 +319,10 @@ export function layerWithRegistry<Error>(
   | EventSink.EventSinkV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | CommandOutputRecorder.CommandOutputRecorder
-  | ThreadCommandExecutor.ThreadCommandExecutor,
+  | ThreadCommandExecutor.ThreadCommandExecutor
+  | BotService.BotService
+  | BotItemsService.BotItemsService
+  | BotWaitsService.BotWaitsService,
   Error | MigrationError | PlatformError.PlatformError | SqlError
 > {
   const layerServerConfig = Layer.effect(
@@ -464,10 +473,16 @@ export function layerWithRegistry<Error>(
   const layerProviderSwitchServiceProvided = ProviderSwitchService.layer.pipe(
     Layer.provide(layerProvidedRegistry),
   );
+  const layerBots = BotService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(layerStores, layerDatabase, layerServerConfig, NodeServices.layer),
+    ),
+  );
   const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         McpAppModelContext.layerEmpty,
+        layerBots,
         PreviewAgentActivity.layer,
         layerCheckpointServiceProvided,
         layerEventSinkProvided,
@@ -618,7 +633,20 @@ export function layerWithRegistry<Error>(
   const layerEffectWorkerProvided = EffectWorker.layer.pipe(
     Layer.provide(Layer.merge(layerStores, layerEffectExecutorProvided)),
   );
+  const layerBotItems = BotItemsService.layer.pipe(
+    Layer.provide(Layer.mergeAll(layerBots, layerStores, layerDatabase)),
+  );
   const layerReplayRuntime = Layer.mergeAll(
+    layerBots,
+    layerBotItems,
+    BotWaitsService.layer.pipe(
+      Layer.provide(Layer.mergeAll(layerBots, layerBotItems, layerStores, layerDatabase)),
+      Layer.provide(
+        Layer.succeed(BotWaitPullRequestProbe.BotWaitPullRequestProbe, {
+          probe: () => Effect.fail(new BotError({ reason: "pr-unavailable" })),
+        }),
+      ),
+    ),
     layerEffectOutboxProvided,
     layerOrchestratorProvided,
     layerProviderSessionManagerProvided,

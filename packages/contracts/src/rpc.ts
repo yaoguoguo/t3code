@@ -473,6 +473,7 @@ import {
   ScheduledTaskUpsertInput,
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
+import * as Bot from "./bot.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
@@ -673,6 +674,40 @@ export const WS_METHODS = {
   workflowsSaveDefinition: "workflows.saveDefinition",
   workflowsDeleteDefinition: "workflows.deleteDefinition",
 
+  botsSubscribe: "bots.subscribe",
+  botsGet: "bots.get",
+  botsFeishuGet: "bots.feishuGet",
+  botsFeishuListBindings: "bots.feishuListBindings",
+  botsFeishuUpsert: "bots.feishuUpsert",
+  botsFeishuDelete: "bots.feishuDelete",
+  botsFeishuRotateWebhookToken: "bots.feishuRotateWebhookToken",
+  botsFeishuTestConnection: "bots.feishuTestConnection",
+  botsUpsert: "bots.upsert",
+  botsSetArchived: "bots.setArchived",
+  botsDelete: "bots.delete",
+  botsOpenPrimaryThread: "bots.openPrimaryThread",
+  botsListWorkers: "bots.listWorkers",
+  botsListItems: "bots.listItems",
+  botsListWaits: "bots.listWaits",
+  botsCancelWait: "bots.cancelWait",
+  botsListTrackedItems: "bots.listTrackedItems",
+  botsGetTrackedItem: "bots.getTrackedItem",
+  botsCreateTrackedItem: "bots.createTrackedItem",
+  botsUpdateTrackedItem: "bots.updateTrackedItem",
+  botsCommentTrackedItem: "bots.commentTrackedItem",
+  botsSnoozeTrackedItem: "bots.snoozeTrackedItem",
+  botsCloseTrackedItem: "bots.closeTrackedItem",
+  botsLinkTrackedItem: "bots.linkTrackedItem",
+  botsUnlinkTrackedItem: "bots.unlinkTrackedItem",
+  botsListThreads: "bots.listThreads",
+  botsCreateThread: "bots.createThread",
+  botsTidyMemory: "bots.tidyMemory",
+  botsUpdateMemory: "bots.updateMemory",
+  botsListFiles: "bots.listFiles",
+  botsReadFile: "bots.readFile",
+  botsWriteFile: "bots.writeFile",
+  botsDeleteFile: "bots.deleteFile",
+  botsRestoreMemory: "bots.restoreMemory",
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
@@ -2511,6 +2546,180 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+const BotRpcError = Schema.Union([Bot.BotError, EnvironmentAuthorizationError]);
+const WsBotsSubscribeRpc = Rpc.make(WS_METHODS.botsSubscribe, {
+  payload: Schema.Struct({}),
+  success: Bot.BotSubscribeEvent,
+  error: BotRpcError,
+  stream: true,
+});
+const WsBotsGetRpc = Rpc.make(WS_METHODS.botsGet, {
+  payload: Bot.BotGetInput,
+  success: Bot.BotGetResult,
+  error: BotRpcError,
+});
+const WsBotsFeishuGetRpc = Rpc.make(WS_METHODS.botsFeishuGet, {
+  payload: Bot.BotFeishuGetInput,
+  success: Bot.BotFeishuGetResult,
+  error: Bot.BotFeishuError,
+});
+const WsBotsFeishuListBindingsRpc = Rpc.make(WS_METHODS.botsFeishuListBindings, {
+  payload: Bot.BotFeishuListBindingsInput,
+  success: Bot.BotFeishuListBindingsResult,
+  error: Bot.BotFeishuError,
+});
+const WsBotsFeishuUpsertRpc = Rpc.make(WS_METHODS.botsFeishuUpsert, {
+  payload: Bot.BotFeishuUpsertInput,
+  success: Bot.BotFeishuMutationResult,
+  error: Bot.BotFeishuError,
+});
+const WsBotsFeishuDeleteRpc = Rpc.make(WS_METHODS.botsFeishuDelete, {
+  payload: Bot.BotFeishuDeleteInput,
+  success: Bot.BotFeishuDeleteResult,
+  error: Bot.BotFeishuError,
+});
+const WsBotsFeishuRotateWebhookTokenRpc = Rpc.make(WS_METHODS.botsFeishuRotateWebhookToken, {
+  payload: Bot.BotFeishuRotateWebhookTokenInput,
+  success: Bot.BotFeishuMutationResult,
+  error: Bot.BotFeishuError,
+});
+const WsBotsFeishuTestConnectionRpc = Rpc.make(WS_METHODS.botsFeishuTestConnection, {
+  payload: Bot.BotFeishuTestConnectionInput,
+  success: Bot.BotFeishuTestConnectionResult,
+  error: Bot.BotFeishuError,
+});
+const WsBotsUpsertRpc = Rpc.make(WS_METHODS.botsUpsert, {
+  payload: Bot.BotUpsertInput,
+  success: Bot.BotMutationResult,
+  error: BotRpcError,
+});
+const WsBotsSetArchivedRpc = Rpc.make(WS_METHODS.botsSetArchived, {
+  payload: Bot.BotSetArchivedInput,
+  success: Bot.BotMutationResult,
+  error: BotRpcError,
+});
+const WsBotsDeleteRpc = Rpc.make(WS_METHODS.botsDelete, {
+  payload: Bot.BotDeleteInput,
+  success: Bot.BotDeleteResult,
+  error: BotRpcError,
+});
+const WsBotsOpenPrimaryThreadRpc = Rpc.make(WS_METHODS.botsOpenPrimaryThread, {
+  payload: Bot.BotOpenPrimaryThreadInput,
+  success: Bot.BotOpenPrimaryThreadResult,
+  error: BotRpcError,
+});
+const WsBotsListItemsRpc = Rpc.make(WS_METHODS.botsListItems, {
+  payload: Bot.BotListItemsInput,
+  success: Bot.BotListItemsResult,
+  error: Bot.BotError,
+});
+const WsBotsListWaitsRpc = Rpc.make(WS_METHODS.botsListWaits, {
+  payload: Bot.BotListWaitsInput,
+  success: Bot.BotListWaitsResult,
+  error: BotRpcError,
+});
+const WsBotsCancelWaitRpc = Rpc.make(WS_METHODS.botsCancelWait, {
+  payload: Bot.BotCancelWaitInput,
+  success: Bot.BotCancelWaitResult,
+  error: BotRpcError,
+});
+const WsBotsListTrackedItemsRpc = Rpc.make(WS_METHODS.botsListTrackedItems, {
+  payload: Bot.BotListTrackedItemsInput,
+  success: Bot.BotListTrackedItemsResult,
+  error: BotRpcError,
+});
+const WsBotsGetTrackedItemRpc = Rpc.make(WS_METHODS.botsGetTrackedItem, {
+  payload: Bot.BotGetTrackedItemInput,
+  success: Bot.BotTrackedItemDetail,
+  error: BotRpcError,
+});
+const WsBotsCreateTrackedItemRpc = Rpc.make(WS_METHODS.botsCreateTrackedItem, {
+  payload: Bot.BotCreateTrackedItemInput,
+  success: Bot.BotTrackedItemDetail,
+  error: BotRpcError,
+});
+const WsBotsUpdateTrackedItemRpc = Rpc.make(WS_METHODS.botsUpdateTrackedItem, {
+  payload: Bot.BotUpdateTrackedItemInput,
+  success: Bot.BotTrackedItemDetail,
+  error: BotRpcError,
+});
+const WsBotsCommentTrackedItemRpc = Rpc.make(WS_METHODS.botsCommentTrackedItem, {
+  payload: Bot.BotCommentTrackedItemInput,
+  success: Bot.BotTrackedItemDetail,
+  error: BotRpcError,
+});
+const WsBotsSnoozeTrackedItemRpc = Rpc.make(WS_METHODS.botsSnoozeTrackedItem, {
+  payload: Bot.BotSnoozeTrackedItemInput,
+  success: Bot.BotTrackedItemDetail,
+  error: BotRpcError,
+});
+const WsBotsCloseTrackedItemRpc = Rpc.make(WS_METHODS.botsCloseTrackedItem, {
+  payload: Bot.BotCloseTrackedItemInput,
+  success: Bot.BotTrackedItemDetail,
+  error: BotRpcError,
+});
+const WsBotsLinkTrackedItemRpc = Rpc.make(WS_METHODS.botsLinkTrackedItem, {
+  payload: Bot.BotLinkTrackedItemInput,
+  success: Bot.BotTrackedItemDetail,
+  error: BotRpcError,
+});
+const WsBotsUnlinkTrackedItemRpc = Rpc.make(WS_METHODS.botsUnlinkTrackedItem, {
+  payload: Bot.BotUnlinkTrackedItemInput,
+  success: Bot.BotTrackedItemDetail,
+  error: BotRpcError,
+});
+const WsBotsListThreadsRpc = Rpc.make(WS_METHODS.botsListThreads, {
+  payload: Bot.BotListThreadsInput,
+  success: Bot.BotListThreadsResult,
+  error: Bot.BotError,
+});
+
+const WsBotsListWorkersRpc = Rpc.make(WS_METHODS.botsListWorkers, {
+  payload: Bot.BotListWorkersInput,
+  success: Bot.BotListWorkersResult,
+  error: BotRpcError,
+});
+const WsBotsCreateThreadRpc = Rpc.make(WS_METHODS.botsCreateThread, {
+  payload: Bot.BotCreateThreadInput,
+  success: Bot.BotCreateThreadResult,
+  error: BotRpcError,
+});
+const WsBotsTidyMemoryRpc = Rpc.make(WS_METHODS.botsTidyMemory, {
+  payload: Bot.BotTidyMemoryInput,
+  success: Bot.BotTidyMemoryResult,
+  error: BotRpcError,
+});
+const WsBotsListFilesRpc = Rpc.make(WS_METHODS.botsListFiles, {
+  payload: Bot.BotListFilesInput,
+  success: Bot.BotListFilesResult,
+  error: BotRpcError,
+});
+const WsBotsReadFileRpc = Rpc.make(WS_METHODS.botsReadFile, {
+  payload: Bot.BotReadFileInput,
+  success: Bot.BotReadFileResult,
+  error: BotRpcError,
+});
+const WsBotsWriteFileRpc = Rpc.make(WS_METHODS.botsWriteFile, {
+  payload: Bot.BotWriteFileInput,
+  success: Bot.BotWriteFileResult,
+  error: BotRpcError,
+});
+const WsBotsDeleteFileRpc = Rpc.make(WS_METHODS.botsDeleteFile, {
+  payload: Bot.BotDeleteFileInput,
+  success: Bot.BotDeleteFileResult,
+  error: BotRpcError,
+});
+const WsBotsUpdateMemoryRpc = Rpc.make(WS_METHODS.botsUpdateMemory, {
+  payload: Bot.BotUpdateMemoryInput,
+  success: Bot.BotGetResult,
+  error: BotRpcError,
+});
+const WsBotsRestoreMemoryRpc = Rpc.make(WS_METHODS.botsRestoreMemory, {
+  payload: Bot.BotRestoreMemoryInput,
+  success: Bot.BotGetResult,
+  error: BotRpcError,
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -2702,6 +2911,40 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetDefinitionRpc,
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
+  WsBotsSubscribeRpc,
+  WsBotsGetRpc,
+  WsBotsFeishuGetRpc,
+  WsBotsFeishuListBindingsRpc,
+  WsBotsFeishuUpsertRpc,
+  WsBotsFeishuDeleteRpc,
+  WsBotsFeishuRotateWebhookTokenRpc,
+  WsBotsFeishuTestConnectionRpc,
+  WsBotsUpsertRpc,
+  WsBotsSetArchivedRpc,
+  WsBotsDeleteRpc,
+  WsBotsOpenPrimaryThreadRpc,
+  WsBotsListWorkersRpc,
+  WsBotsListItemsRpc,
+  WsBotsListWaitsRpc,
+  WsBotsCancelWaitRpc,
+  WsBotsListTrackedItemsRpc,
+  WsBotsGetTrackedItemRpc,
+  WsBotsCreateTrackedItemRpc,
+  WsBotsUpdateTrackedItemRpc,
+  WsBotsCommentTrackedItemRpc,
+  WsBotsSnoozeTrackedItemRpc,
+  WsBotsCloseTrackedItemRpc,
+  WsBotsLinkTrackedItemRpc,
+  WsBotsUnlinkTrackedItemRpc,
+  WsBotsListThreadsRpc,
+  WsBotsCreateThreadRpc,
+  WsBotsTidyMemoryRpc,
+  WsBotsUpdateMemoryRpc,
+  WsBotsListFilesRpc,
+  WsBotsReadFileRpc,
+  WsBotsWriteFileRpc,
+  WsBotsDeleteFileRpc,
+  WsBotsRestoreMemoryRpc,
   WsScheduledTasksSubscribeRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,

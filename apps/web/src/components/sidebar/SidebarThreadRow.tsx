@@ -3,6 +3,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
+import { Badge } from "../ui/badge";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
 import { contextMenuSourceOf } from "../../contextMenuSource";
@@ -716,7 +717,7 @@ type SidebarThreadRowProps = {
 };
 
 // Mounted only while renaming, so each rename starts uncommitted.
-function ThreadRenameInput(props: {
+export function ThreadRenameInput(props: {
   title: string;
   onTitleChange: (title: string) => void;
   onCommit: () => void;
@@ -778,6 +779,15 @@ const NO_INTENT_PREFETCH = {
   onPointerLeave: undefined,
   onPointerDown: undefined,
 } as const;
+
+function BotThreadMarker() {
+  return (
+    <Badge variant="secondary" size="sm">
+      <BotIcon aria-hidden className="text-primary" />
+      <T>Bot</T>
+    </Badge>
+  );
+}
 
 export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowProps) {
   const gt = useGT();
@@ -1609,6 +1619,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "title":
         return (
           <>
+            {thread.botId != null ? <BotThreadMarker /> : null}
             {title}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
@@ -1741,7 +1752,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               tabIndex={0}
               data-sidebar-row={threadKey}
               data-sidebar-parent={props.navigationParent}
-              aria-label={accessibility.label}
+              aria-label={
+                thread.botId == null
+                  ? accessibility.label
+                  : gt`Bot chat: ${{ label: accessibility.label }}`
+              }
               aria-current={accessibility.current}
               data-testid={inFolder ? "sidebar-row-folder" : "sidebar-row-slim"}
               aria-busy={isRegeneratingTitle || undefined}
@@ -1779,6 +1794,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             )}
             {draftIndicator}
+            {thread.botId != null ? <BotThreadMarker /> : null}
             {title}
             {multiline ? titleLineItems : null}
             {pinIndicator}
@@ -1983,7 +1999,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             tabIndex={0}
             data-sidebar-row={threadKey}
             data-sidebar-parent={props.navigationParent}
-            aria-label={accessibility.label}
+            aria-label={
+              thread.botId == null
+                ? accessibility.label
+                : gt`Bot chat: ${{ label: accessibility.label }}`
+            }
             aria-current={accessibility.current}
             data-testid="sidebar-row-card"
             aria-busy={isRegeneratingTitle || undefined}
@@ -2175,6 +2195,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   ) => void;
   onFileDropThreads: (threadRef: ScopedThreadRef, files: File[]) => void;
 }) {
+  const gt = useGT();
   const messages = useMessages();
   const thread =
     useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ?? props.thread;
@@ -2282,7 +2303,11 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
             aria-selected={props.isHighlighted}
             aria-current={accessibility.current}
             aria-describedby={`${props.resultId}-pr`}
-            aria-label={accessibility.label}
+            aria-label={
+              thread.botId == null
+                ? accessibility.label
+                : gt`Bot chat: ${{ label: accessibility.label }}`
+            }
             {...dragListeners}
             onMouseMove={props.onHighlight}
             // Focus stays in the search box, as for Enter. A focused result would lose focus as
@@ -2312,7 +2337,9 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
           />
         }
       >
-        {props.project ? (
+        {thread.botId != null ? (
+          <BotThreadMarker />
+        ) : props.project ? (
           <ProjectFavicon
             project={props.project}
             className={cn(

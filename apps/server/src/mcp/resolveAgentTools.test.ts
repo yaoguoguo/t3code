@@ -61,6 +61,7 @@ describe("listAgentTools", () => {
       {
         name: "docs",
         summary: "node docs.mjs",
+        transport: "stdio",
         definedBy: "settings",
         settingsEnabled: true,
         enabled: false,
@@ -68,6 +69,7 @@ describe("listAgentTools", () => {
       {
         name: "github",
         summary: "https://api.example.com/mcp",
+        transport: "http",
         definedBy: "settings",
         settingsEnabled: false,
         enabled: true,
@@ -75,6 +77,7 @@ describe("listAgentTools", () => {
       {
         name: "tracker",
         summary: "tracker-mcp",
+        transport: "stdio",
         definedBy: "project",
         settingsEnabled: true,
         enabled: true,

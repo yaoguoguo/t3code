@@ -2,8 +2,25 @@ import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
+import type { BotNotificationPreferences } from "@t3tools/contracts";
 
-export type ThreadNotificationKind = "input" | "completion";
+export type ThreadNotificationKind = "input" | "completion" | "failed";
+
+export function shouldNotifyForBot(
+  kind: ThreadNotificationKind,
+  notifications: BotNotificationPreferences | undefined,
+): boolean {
+  if (notifications === undefined) return true;
+  if (notifications.muted) return false;
+  switch (kind) {
+    case "input":
+      return notifications.onNeedsPermission;
+    case "completion":
+      return notifications.onCompleted;
+    case "failed":
+      return notifications.onFailed;
+  }
+}
 
 export interface ThreadNotificationObservation {
   /** Status and request key, or status and run without a request, while the thread needs attention. */

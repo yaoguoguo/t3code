@@ -16,11 +16,19 @@ function Sheet<Payload>(props: SheetPrimitive.Root.Props<Payload>) {
 
 const SheetPortal = SheetPrimitive.Portal;
 
-function SheetBackdrop({ className, ...props }: SheetPrimitive.Backdrop.Props) {
+type SheetLayer = "workspace" | "dialog";
+const sheetLayers: Record<SheetLayer, string> = { workspace: "z-(--z-sheet)", dialog: "z-50" };
+
+function SheetBackdrop({
+  className,
+  layer = "workspace",
+  ...props
+}: SheetPrimitive.Backdrop.Props & { layer?: SheetLayer }) {
   return (
     <SheetPrimitive.Backdrop
       className={cn(
-        "fixed inset-0 z-(--z-sheet) bg-background/60 backdrop-blur-xs transition-all duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0",
+        "fixed inset-0 bg-background/60 backdrop-blur-xs transition-all duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0",
+        sheetLayers[layer],
         className,
       )}
       data-slot="sheet-backdrop"
@@ -32,16 +40,19 @@ function SheetBackdrop({ className, ...props }: SheetPrimitive.Backdrop.Props) {
 function SheetViewport({
   className,
   side,
+  layer = "workspace",
   variant = "default",
   ...props
 }: SheetPrimitive.Viewport.Props & {
   side?: "right" | "left" | "top" | "bottom";
+  layer?: SheetLayer;
   variant?: "default" | "inset";
 }) {
   return (
     <SheetPrimitive.Viewport
       className={cn(
-        "fixed inset-0 z-(--z-sheet) grid [-webkit-app-region:no-drag]",
+        "fixed inset-0 grid [-webkit-app-region:no-drag]",
+        sheetLayers[layer],
         side === "bottom" && "grid grid-rows-[1fr_auto] pt-12",
         side === "top" && "grid grid-rows-[auto_1fr] pb-12",
         side === "left" && "flex justify-start",
@@ -62,6 +73,7 @@ function SheetPopup({
   keepMounted = false,
   transitionDurationMs,
   side = "right",
+  layer = "workspace",
   variant = "default",
   style,
   ...props
@@ -70,6 +82,7 @@ function SheetPopup({
   keepMounted?: boolean;
   transitionDurationMs?: number;
   side?: "right" | "left" | "top" | "bottom";
+  layer?: SheetLayer;
   variant?: "default" | "inset";
 }) {
   const gt = useGT();
@@ -82,6 +95,7 @@ function SheetPopup({
   return (
     <SheetPortal keepMounted={keepMounted}>
       <SheetBackdrop
+        layer={layer}
         className={
           instant
             ? "transition-none! data-ending-style:opacity-100! data-starting-style:opacity-100!"
@@ -89,7 +103,7 @@ function SheetPopup({
         }
         style={transitionStyle}
       />
-      <SheetViewport side={side} variant={variant}>
+      <SheetViewport side={side} variant={variant} layer={layer}>
         <SheetPrimitive.Popup
           className={cn(
             "relative flex max-h-full min-h-0 w-full min-w-0 flex-col bg-popover not-dark:bg-clip-padding text-popover-foreground shadow-lg/5 transition-[opacity,translate] duration-200 ease-in-out will-change-transform before:pointer-events-none before:absolute before:inset-0 before:shadow-[0_1px_--theme(--color-black/4%)] data-ending-style:opacity-0 data-starting-style:opacity-0 max-sm:before:hidden dark:before:shadow-[0_-1px_--theme(--color-white/6%)]",

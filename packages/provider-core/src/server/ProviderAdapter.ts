@@ -606,6 +606,7 @@ export interface ProviderAdapterV2TurnInput {
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
+  readonly botInstructions?: string;
   readonly appContext?: ReadonlyArray<{
     readonly key: string;
     readonly text: string;
@@ -903,6 +904,9 @@ export class ProviderAdapterV2 extends Context.Service<
   {
     readonly instanceId: ProviderInstanceId;
     readonly driver: ProviderDriverKind;
+    readonly lookAroundPolicy?: Required<
+      Pick<ProviderAdapterV2RuntimePolicy, "approvalPolicy" | "sandboxPolicy">
+    >;
     /**
      * Set when `openSession` rates the version the runtime reports at its handshake. The host then
      * skips its own check, which only knows the version from the last status probe.

@@ -23,6 +23,8 @@ import * as TextGenerators from "./TextGenerators.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
 export type {
+  BotMemoryTidyInput,
+  BotMemoryTidyResult,
   BranchNameGenerationInput,
   BranchNameGenerationResult,
   CommitMessageGenerationInput,
@@ -41,13 +43,7 @@ export class TextGeneration extends Context.Service<TextGeneration, ProviderText
   "t3/textGeneration/TextGeneration",
 ) {}
 
-type TextGenerationOp =
-  | "generateCommitMessage"
-  | "generatePrContent"
-  | "generateBranchName"
-  | "generateThreadTitle"
-  | "generateReviewGuide"
-  | "generateTranscriptionPostProcessing";
+type TextGenerationOp = TextGenerationOperations.Operation;
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -174,6 +170,14 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
+    tidyBotMemory: Effect.fn("TextGeneration.tidyBotMemory")(function (input) {
+      return generate(
+        "tidyBotMemory",
+        input.modelSelection,
+        input.projectId,
+        (service, modelSelection) => service.tidyBotMemory({ ...input, modelSelection }),
+      );
+    }),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",

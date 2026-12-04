@@ -24,6 +24,7 @@ import {
   canMarkLatestRunUnread,
   isThreadTriageAction,
   threadActionRequiresOperate,
+  threadHasTitleSource,
   type ThreadActionMenuId,
 } from "../components/threadActionMenu.logic";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
@@ -150,6 +151,7 @@ export function useThreadActionMenu(input: {
       isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
       canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
       isRegeneratingTitle,
+      canRegenerateTitle: threadHasTitleSource(thread),
       isRunning: !threadRuntimeCanArchive(thread.runtime),
       hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
       supports,
@@ -267,7 +269,7 @@ export function useThreadActionMenu(input: {
           onStartRename?.();
           return;
         case "regenerate-title": {
-          if (isRegeneratingTitle) return;
+          if (isRegeneratingTitle || !threadHasTitleSource(thread)) return;
           const toast = titleRegenerationToast([
             await regenerateThreadTitle({
               environmentId: threadRef.environmentId,

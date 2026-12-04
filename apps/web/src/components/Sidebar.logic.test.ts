@@ -24,6 +24,7 @@ import {
   resolveWindowTitleThreadStatus,
   resolveWorkingStartedAt,
   searchSidebarThreads,
+  splitBotSidebarChats,
   shouldRecedeSidebarThread,
   sortInboxThreadsByReturn,
   resolveSidebarDropTarget,
@@ -66,6 +67,70 @@ import {
 } from "./sidebar/routeReveal";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
+
+it("folds only multiple quiet or settled Bot chats, preserving chats that still matter", () => {
+  const now = Date.parse("2026-01-02T00:00:00.000Z");
+  const boundary = "2026-01-01T00:00:00.000Z";
+  const recent = "2026-01-01T00:00:00.001Z";
+  const chat = (name: string) => ({
+    id: ThreadId.make(name),
+    environmentId: localEnvironmentId,
+    runtime: null,
+    archivedAt: null,
+    deletedAt: null,
+    updatedAt: boundary,
+    latestUserMessageAt: null,
+    pinnedAt: null,
+    settledAt: null,
+    settledOverride: null,
+    pendingBackgroundTasks: [],
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+  });
+  const primary = chat("primary");
+  const route = chat("route");
+  const held = [
+    primary,
+    route,
+    {
+      ...chat("working"),
+      runtime: {
+        status: "queued" as const,
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: null,
+        lastError: null,
+        updatedAt: boundary,
+      },
+    },
+    {
+      ...chat("background"),
+      pendingBackgroundTasks: [{ kind: "monitor" as const, taskId: "task" }],
+    },
+    { ...chat("approval"), hasPendingApprovals: true },
+    { ...chat("question"), hasPendingUserInput: true },
+    { ...chat("plan"), hasActionableProposedPlan: true },
+    { ...chat("pinned"), pinnedAt: boundary },
+    { ...chat("updated"), updatedAt: recent },
+    { ...chat("visited"), lastVisitedAt: recent },
+    { ...chat("message"), latestUserMessageAt: recent },
+  ];
+  const quiet = chat("quiet");
+  const settled = { ...chat("settled"), updatedAt: recent, settledAt: recent };
+  const manual = { ...chat("manual"), updatedAt: recent, settledOverride: "settled" as const };
+  const split = (rows: Parameters<typeof splitBotSidebarChats>[0]) =>
+    splitBotSidebarChats(
+      rows,
+      primary.id,
+      scopedThreadKey(scopeThreadRef(localEnvironmentId, route.id)),
+      now,
+    );
+  expect(split([...held, quiet])).toEqual({ recent: [...held, quiet], older: [] });
+  expect(
+    split([...held, quiet, settled, manual, { ...chat("archived"), archivedAt: recent }]),
+  ).toEqual({ recent: held, older: [quiet, settled, manual] });
+});
 
 describe("deleteSelectedThreadEntries", () => {
   const entries = [{ threadKey: "one" }, { threadKey: "two" }, { threadKey: "three" }] as const;

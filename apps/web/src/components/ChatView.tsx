@@ -327,6 +327,9 @@ import {
   type ComposerPromptHistory,
 } from "./chat/composerPromptHistory";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
+import { BotChatEmptyHero } from "./bots/BotChatEmptyHero";
+import { BotInspectorSheet } from "./bots/BotInspectorSheet";
+import type { BotWorkspaceTab } from "./bots/BotWorkspace";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import {
   BranchRestoreConfirmHost,
@@ -569,7 +572,7 @@ export default function ChatView(props: ChatViewProps) {
   } = props;
   const embedded = parentPanel !== undefined;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
-  const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const hasOperateThreadScope = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
@@ -640,6 +643,8 @@ export default function ChatView(props: ChatViewProps) {
           updatedAt: fallbackUpdatedAt,
           lastVisitedAt: fallbackLastVisitedAt,
         });
+  const isArchivedThread = serverThread?.archivedAt != null;
+  const canOperateThread = hasOperateThreadScope && !isArchivedThread;
   const promptRef = useRef("");
   const localComposerRef = useRef<ChatComposerHandle | null>(null);
   const composerRef = useComposerHandleContext() ?? localComposerRef;
@@ -1205,6 +1210,27 @@ export default function ChatView(props: ChatViewProps) {
   );
   const browserAvailable = isPreviewSupportedInRuntime() || activeEnvironmentServerBrowser;
   const activeThreadShell = serverThread;
+  const activeBotId = activeThreadShell?.botId ?? null;
+  const botSnapshot = useEnvironmentQuery(
+    isServerThread && activeBotId !== null && activeThreadShell?.worktreePath === null
+      ? serverEnvironment.botsLive({ environmentId, input: {} })
+      : null,
+  );
+  const workspaceBot = botSnapshot.data?.bots.find((bot) => bot.id === activeBotId);
+  const botHomePath = workspaceBot?.homePath;
+  const botHomePending = botSnapshot.data === null && botSnapshot.isPending;
+  const [botInspector, setBotInspector] = useState<{
+    threadKey: string;
+    tab: BotWorkspaceTab;
+  } | null>(null);
+  if (botInspector !== null && botInspector.threadKey !== routeThreadKey) setBotInspector(null);
+  const inspectBotItems = useStableCallback(() =>
+    setBotInspector({ threadKey: routeThreadKey, tab: "items" }),
+  );
+  const inspectBotIdentity = useStableCallback(() =>
+    setBotInspector({ threadKey: routeThreadKey, tab: "identity" }),
+  );
+  const closeBotInspector = useStableCallback(() => setBotInspector(null));
   const limitRecoveryRun =
     serverRuntime?.status === "failed" && serverRuntime.lastErrorClass === "usage_limit"
       ? (activeThreadShell?.latestRun ?? null)
@@ -2021,9 +2047,16 @@ export default function ChatView(props: ChatViewProps) {
   const hasTimelineTopBanner = Boolean(timelineThreadError) || visibleProviderStatus !== null;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const activeThreadWorktreePath = activeThread?.worktreePath ?? null;
-  const activeWorkspaceRoot = activeThreadWorktreePath ?? activeProjectCwd ?? undefined;
+  const activeWorkspaceRoot = botHomePending
+    ? undefined
+    : (botHomePath ?? activeThreadWorktreePath ?? activeProjectCwd ?? undefined);
+  const botTerminalLocation = botHomePath ? { cwd: botHomePath, worktreePath: null } : null;
   const activeTerminalLaunchContext =
-    terminalUiLaunchContext?.threadId === activeThreadId ? terminalUiLaunchContext : null;
+    terminalUiLaunchContext?.threadId === activeThreadId
+      ? terminalUiLaunchContext
+      : botTerminalLocation === null
+        ? null
+        : { ...botTerminalLocation, fallbackOnly: true };
   const liveIsGitRepo = gitStatusQuery.data?.isRepo;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records live git repo status in the session cache read while the status query is unavailable
   useEffect(() => {
@@ -2225,6 +2258,8 @@ export default function ChatView(props: ChatViewProps) {
     panelTerminalIds,
     canReuseTerminal,
     gitCwd,
+    botTerminalLocation,
+    botHomePending,
     setTerminalUiLaunchContext,
     setThreadError,
   });
@@ -3044,10 +3079,11 @@ export default function ChatView(props: ChatViewProps) {
     (terminalUiLaunchContext.threadId !== activeThreadId ||
       !terminalUiState.terminalOpen ||
       (activeProjectCwd !== null &&
-        projectScriptCwd({
-          project: { cwd: activeProjectCwd },
-          worktreePath: activeThreadWorktreePath,
-        }) === terminalUiLaunchContext.cwd &&
+        (botHomePath ??
+          projectScriptCwd({
+            project: { cwd: activeProjectCwd },
+            worktreePath: activeThreadWorktreePath,
+          })) === terminalUiLaunchContext.cwd &&
         (activeThreadWorktreePath ?? null) === terminalUiLaunchContext.worktreePath))
   ) {
     setTerminalUiLaunchContext(null);
@@ -3659,8 +3695,9 @@ export default function ChatView(props: ChatViewProps) {
       }}
       issuesSupported={serverConfig?.environment.capabilities.issues === true}
       files={{
-        projectId: activeProject?.id,
-        projectName: activeProject?.title ?? null,
+        projectId: botHomePath === undefined ? activeProject?.id : undefined,
+        projectName:
+          (botHomePath === undefined ? activeProject?.title : workspaceBot?.name) ?? null,
         workspaceRoot: activeWorkspaceRoot,
         availableEditors,
         pendingSurfaceIds: pendingFileSurfaceIds,
@@ -3670,7 +3707,7 @@ export default function ChatView(props: ChatViewProps) {
     />
   ) : null;
   const panelToggleControlProps = {
-    terminalAvailable: activeProject !== null,
+    terminalAvailable: activeProject !== null && !botHomePending,
     terminalOpen: terminalUiState.terminalOpen,
     terminalShortcutLabel: shortcutLabelForCommand(keybindings, "terminal.toggle"),
     threadPanelOpen,
@@ -3726,6 +3763,14 @@ export default function ChatView(props: ChatViewProps) {
         />
       )}
       {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
+      {isServerThread && activeBotId !== null && botInspector?.threadKey === routeThreadKey ? (
+        <BotInspectorSheet
+          environmentId={activeThread.environmentId}
+          botId={activeBotId}
+          initialTab={botInspector.tab}
+          onClose={closeBotInspector}
+        />
+      ) : null}
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col overflow-x-hidden",
@@ -3772,6 +3817,9 @@ export default function ChatView(props: ChatViewProps) {
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
               activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
+              activeBotId={activeBotId}
+              onInspectBot={inspectBotItems}
+              readOnly={isArchivedThread || activeThreadShell?.readOnly === true}
               activeProject={activeProject ?? null}
               parentThreadLink={headerParentThreadLink}
               onOpenThread={onOpenRelatedThreadStable}
@@ -3924,7 +3972,7 @@ export default function ChatView(props: ChatViewProps) {
                   onImageExpand={onExpandTimelineImageStable}
                   onFileOpen={openFileAttachmentStable}
                   onFileDownload={downloadFileAttachmentStable}
-                  markdownCwd={gitCwd ?? undefined}
+                  markdownCwd={botHomePath ?? gitCwd ?? undefined}
                   resolvedTheme={resolvedTheme}
                   timestampFormat={timestampFormat}
                   workspaceRoot={activeWorkspaceRoot}
@@ -3938,6 +3986,18 @@ export default function ChatView(props: ChatViewProps) {
                   onViewportAttach={attachTimelineViewport}
                   onFooterGrow={onTimelineFooterGrowStable}
                   hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
+                  emptyPlaceholder={
+                    isServerThread &&
+                    activeBotId !== null &&
+                    activeThreadShell?.latestRun == null ? (
+                      <BotChatEmptyHero
+                        environmentId={activeThread.environmentId}
+                        botId={activeBotId}
+                        readOnly={activeThreadShell?.readOnly === true}
+                        onInspect={inspectBotIdentity}
+                      />
+                    ) : undefined
+                  }
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
                   {...(threadHistoryControls === undefined
@@ -4080,23 +4140,25 @@ export default function ChatView(props: ChatViewProps) {
                                 canResume={canResume && missingWorkspace === null}
                                 isRevertingCheckpoint={isRevertingCheckpoint}
                                 sendDisabledReason={
-                                  !canOperateThread
-                                    ? gt`This connection cannot change threads.`
-                                    : ((missingWorkspace && !queuedRunEdit.isEditing
-                                        ? gt`Workspace folder missing`
-                                        : null) ??
-                                      threadHandoffSendBlockReason(activeThreadShell, messages) ??
-                                      (isEnvironmentChanging
-                                        ? gt`Preparing machine`
-                                        : isRevertingCheckpoint
-                                          ? gt`Rewinding conversation`
-                                          : feedbackUploading
-                                            ? gt`Sending feedback`
-                                            : threadDetailLoading
-                                              ? gt`Messages loading`
-                                              : worktreeSetupBlocksSend
-                                                ? gt`Preparing worktree`
-                                                : projectCloneSendBlockReason))
+                                  isArchivedThread
+                                    ? gt`This thread is archived.`
+                                    : !canOperateThread
+                                      ? gt`This connection cannot change threads.`
+                                      : ((missingWorkspace && !queuedRunEdit.isEditing
+                                          ? gt`Workspace folder missing`
+                                          : null) ??
+                                        threadHandoffSendBlockReason(activeThreadShell, messages) ??
+                                        (isEnvironmentChanging
+                                          ? gt`Preparing machine`
+                                          : isRevertingCheckpoint
+                                            ? gt`Rewinding conversation`
+                                            : feedbackUploading
+                                              ? gt`Sending feedback`
+                                              : threadDetailLoading
+                                                ? gt`Messages loading`
+                                                : worktreeSetupBlocksSend
+                                                  ? gt`Preparing worktree`
+                                                  : projectCloneSendBlockReason))
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 bannerItems={
@@ -4144,7 +4206,7 @@ export default function ChatView(props: ChatViewProps) {
                                 keybindings={keybindings}
                                 getShortcutContext={getShortcutContextStable}
                                 terminalOpen={Boolean(terminalUiState.terminalOpen)}
-                                gitCwd={gitCwd}
+                                gitCwd={botHomePath ?? gitCwd}
                                 pullRequestProjectId={
                                   supportsPullRequests ? (activeProject?.id ?? null) : null
                                 }

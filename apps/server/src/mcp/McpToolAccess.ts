@@ -15,8 +15,8 @@ import * as Ref from "effect/Ref";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
-import { McpSchema } from "effect/ai";
-import type { Tool, Toolkit } from "effect/ai";
+import { McpSchema, Tool } from "effect/ai";
+import type { Toolkit } from "effect/ai";
 
 import {
   DispatchModeLimit,
@@ -436,6 +436,7 @@ const linksUnavailable = new OrchestratorMcpFailure({
 
 const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenFromOutsideClients,
+  McpInvocationContext.hiddenOutsideBotThreads,
   McpInvocationContext.hiddenWithoutBackgroundWait,
 ]);
 
@@ -492,10 +493,21 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.
   for (const [name, handle] of Object.entries(handlers)) {
+    const tool = toolkit.tools[name];
+    const destructive = tool !== undefined && Context.get(tool.annotations, Tool.Destructive);
     handlers[name] = (params: unknown) =>
-      (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
-        params,
-      ).pipe(
+      Effect.gen(function* () {
+        const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+        if (destructive && Option.getOrUndefined(scope)?.thread?.readOnly === true) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "This thread is running in read-only look-around mode.",
+          });
+        }
+        return yield* (
+          handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>
+        )(params);
+      }).pipe(
         Effect.tapError(
           Effect.fnUntraced(function* (error) {
             const failure = yield* ToolFailures.ToolCallFailure;

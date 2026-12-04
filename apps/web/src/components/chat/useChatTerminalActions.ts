@@ -9,7 +9,10 @@ import type { Dispatch } from "react";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import type { selectThreadTerminalUiState } from "../../terminalUiStateStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
+import {
+  useThreadTerminalActions,
+  type TerminalLaunchLocation,
+} from "../terminal/useThreadTerminalActions";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
 import {
   AuthTerminalReadScope,
@@ -80,6 +83,8 @@ interface ChatTerminalActionsInput {
   readonly panelTerminalIds: ReadonlySet<string>;
   readonly canReuseTerminal: boolean;
   readonly gitCwd: string | null;
+  readonly botTerminalLocation: TerminalLaunchLocation | null;
+  readonly botHomePending: boolean;
   readonly setTerminalUiLaunchContext: Dispatch<SetStateAction<TerminalLaunchContext | null>>;
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
 }
@@ -104,6 +109,8 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     panelTerminalIds,
     canReuseTerminal,
     gitCwd,
+    botTerminalLocation,
+    botHomePending,
     setTerminalUiLaunchContext,
     setThreadError,
   } = input;
@@ -122,7 +129,10 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   const storeSplitTerminalVertical = useTerminalUiStateStore((s) => s.splitTerminalVertical);
   const storeNewTerminal = useTerminalUiStateStore((s) => s.newTerminal);
   const storeCloseTerminal = useTerminalUiStateStore((s) => s.closeTerminal);
-  const terminalActions = useThreadTerminalActions(activeThreadRef);
+  const terminalActions = useThreadTerminalActions(
+    activeThreadRef,
+    botHomePending ? null : (botTerminalLocation ?? undefined),
+  );
 
   const activeTerminalGroup =
     terminalUiState.terminalGroups.find(
@@ -323,6 +333,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
   const runProjectScriptStable = useStableCallback(runProjectScript);
 
   const runShellCommand = (command: string) => {
+    if (botHomePending) return;
     void runProjectScript(
       {
         id: "chat-code-block",
@@ -331,7 +342,11 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         icon: "play",
         runOnWorktreeCreate: false,
       },
-      { rememberAsLastInvoked: false, shellHistory: "preserve" },
+      {
+        ...(botTerminalLocation === null ? {} : botTerminalLocation),
+        rememberAsLastInvoked: false,
+        shellHistory: "preserve",
+      },
     );
   };
   const runShellCommandStable = useStableCallback(runShellCommand);

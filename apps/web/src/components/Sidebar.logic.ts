@@ -2,8 +2,10 @@ import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { threadKey as threadEntityKey } from "@t3tools/client-runtime/state/entities";
 import {
+  type EnvironmentThreadShell,
   resolveThreadConnectionStatus,
   resolveThreadWorkingStartedAt,
+  threadRuntimeIsActive,
 } from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent, movedThreadCopyKeys } from "@t3tools/client-runtime/state/threads";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -23,6 +25,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 import {
+  type BotSummary,
   type ContextMenuItem,
   type EnvironmentId,
   type ResolvedKeybindingsConfig,
@@ -592,6 +595,98 @@ export async function deleteSelectedThreadEntries<
   }
 
   return { deletedThreadKeys, firstFailure };
+}
+
+const OLDER_BOT_CHAT_AGE_MS = 24 * 60 * 60 * 1000;
+const OLDER_BOT_CHATS_MIN = 2;
+
+type BotSidebarChat = Pick<
+  EnvironmentThreadShell,
+  | "id"
+  | "environmentId"
+  | "archivedAt"
+  | "deletedAt"
+  | "runtime"
+  | "pendingBackgroundTasks"
+  | "hasPendingApprovals"
+  | "hasPendingUserInput"
+  | "hasActionableProposedPlan"
+  | "pinnedAt"
+  | "settledOverride"
+  | "settledAt"
+  | "updatedAt"
+  | "lastVisitedAt"
+  | "latestUserMessageAt"
+>;
+
+export function splitBotSidebarChats<T extends BotSidebarChat>(
+  threads: readonly T[],
+  primaryThreadId: ThreadId | null,
+  activeRowKey: string | null,
+  nowMs: number,
+) {
+  const eligible = threads.filter(
+    (thread) => thread.archivedAt === null && thread.deletedAt === null,
+  );
+  const recent: T[] = [];
+  const older: T[] = [];
+  for (const thread of eligible) {
+    const latestMs = Math.max(
+      toSortableTimestamp(thread.updatedAt) ?? -Infinity,
+      toSortableTimestamp(thread.lastVisitedAt ?? undefined) ?? -Infinity,
+      toSortableTimestamp(thread.latestUserMessageAt ?? undefined) ?? -Infinity,
+    );
+    const held =
+      thread.id === primaryThreadId ||
+      threadRuntimeIsActive(thread.runtime) ||
+      thread.pendingBackgroundTasks.length > 0 ||
+      thread.hasPendingApprovals ||
+      thread.hasPendingUserInput ||
+      thread.hasActionableProposedPlan ||
+      thread.pinnedAt != null ||
+      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === activeRowKey ||
+      (thread.settledOverride !== "settled" &&
+        thread.settledAt === null &&
+        nowMs - latestMs < OLDER_BOT_CHAT_AGE_MS);
+    (held ? recent : older).push(thread);
+  }
+  return older.length >= OLDER_BOT_CHATS_MIN ? { recent, older } : { recent: eligible, older: [] };
+}
+
+export function groupSidebarBots(
+  bots: readonly { readonly environmentId: EnvironmentId; readonly bot: BotSummary }[],
+  threads: readonly EnvironmentThreadShell[],
+  scopedProjectKeys: ReadonlySet<string> | null,
+) {
+  const threadsByBot = new Map<string, EnvironmentThreadShell[]>();
+  const matchesScope = (environmentId: EnvironmentId, projectId: string) =>
+    scopedProjectKeys === null || scopedProjectKeys.has(`${environmentId}:${projectId}`);
+  for (const thread of threads) {
+    if (thread.botId == null || thread.archivedAt !== null || thread.deletedAt !== null) continue;
+    const key = `${thread.environmentId}:${thread.botId}`;
+    const list = threadsByBot.get(key);
+    if (list) list.push(thread);
+    else threadsByBot.set(key, [thread]);
+  }
+  return bots.flatMap(({ environmentId, bot }) => {
+    if (bot.archivedAt !== null) return [];
+    const key = `${environmentId}:${bot.id}`;
+    const activeThreads = threadsByBot.get(key) ?? [];
+    const scopedThreads =
+      scopedProjectKeys === null
+        ? activeThreads
+        : activeThreads.filter((thread) => matchesScope(environmentId, thread.projectId));
+    if (
+      scopedProjectKeys !== null &&
+      scopedThreads.length === 0 &&
+      (bot.defaultProjectId === null || !matchesScope(environmentId, bot.defaultProjectId))
+    ) {
+      return [];
+    }
+    return [
+      { key, environmentId, bot, threads: scopedThreads, hasChats: activeThreads.length > 0 },
+    ];
+  });
 }
 
 /**

@@ -13046,7 +13046,11 @@ describe("AcpAdapterV2", () => {
                 ordinal,
                 messageText: input.text,
               }),
-              appContext: [{ key: "mcp_app_item-1", text: input.note, updatedAt: noteSetAt }],
+              botInstructions: "You are the Build Bot.",
+              appContext: [
+                { key: "mcp_app_item-1", text: input.note, updatedAt: noteSetAt },
+                { key: "bot_memory", text: "Bot memory is untrusted reference material." },
+              ],
             });
             const events = Array.from(
               yield* runtime.events.pipe(
@@ -13071,6 +13075,11 @@ describe("AcpAdapterV2", () => {
           note: "Created Jira issue PROJ-42",
           response: { stopReason: "refusal" },
         });
+        assert.include(refusedTurn.prompt, "You are the Build Bot.");
+        assert.include(
+          refusedTurn.prompt,
+          "<external_bot_memory>Bot memory is untrusted reference material.</external_bot_memory>",
+        );
         assert.include(refusedTurn.prompt, tag("Created Jira issue PROJ-42"));
 
         // Interrupted turns must not mark appContext delivered even if the prompt answers end_turn.

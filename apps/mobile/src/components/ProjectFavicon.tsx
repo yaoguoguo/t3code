@@ -1,6 +1,5 @@
 import { useGT } from "gt-react-native";
 import { SymbolView } from "./ui/AppSymbol";
-import { AppText } from "./ui/AppText";
 import { Image } from "expo-image";
 import { memo, useLayoutEffect, useMemo, useState } from "react";
 import { View } from "react-native";
@@ -16,14 +15,13 @@ import { Atom } from "effect/reactivity";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { projectFaviconUrlAtom } from "../state/assets";
 import {
-  countGlyphs,
   projectAutoMonogram,
   projectIconColorClassNames,
   resolveProjectIconGlyph,
   resolveProjectIconSymbol,
-  type ProjectIconGlyph,
 } from "../lib/projectIcon";
 import { resolveProjectFaviconColorScheme } from "../lib/projectFaviconColorScheme";
+import { ProjectIconGlyphView } from "./ProjectIconGlyphView";
 
 import {
   beginProjectFaviconRequest,
@@ -129,56 +127,6 @@ function FallbackProjectFavicon(props: {
       fallbackProjects={laterProjects}
       {...(props.open === undefined ? {} : { open: props.open })}
     />
-  );
-}
-
-function ProjectIconGlyphView(props: { readonly glyph: ProjectIconGlyph; readonly size: number }) {
-  const { glyph, size } = props;
-  if (glyph.kind === "emoji") {
-    return (
-      <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
-        <AppText
-          allowFontScaling={false}
-          style={{
-            fontSize: size * 0.8,
-            lineHeight: size,
-            textAlign: "center",
-            includeFontPadding: false,
-          }}
-        >
-          {glyph.emoji}
-        </AppText>
-      </View>
-    );
-  }
-
-  const colors = projectIconColorClassNames(glyph.color);
-  return (
-    <View
-      className={colors.background}
-      style={{
-        width: size,
-        height: size,
-        borderRadius: size * 0.25,
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      <AppText
-        allowFontScaling={false}
-        numberOfLines={1}
-        className={`font-mono ${colors.text}`}
-        style={{
-          fontWeight: "700",
-          fontSize: size * (countGlyphs(glyph.text) === 1 ? 0.6 : 0.515625),
-          lineHeight: size,
-          textAlign: "center",
-          includeFontPadding: false,
-        }}
-      >
-        {glyph.text}
-      </AppText>
-    </View>
   );
 }
 

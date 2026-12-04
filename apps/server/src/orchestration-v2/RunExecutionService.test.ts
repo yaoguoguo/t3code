@@ -1,5 +1,7 @@
 import { assert, it } from "@effect/vitest";
+import * as BotService from "../bots/BotService.ts";
 import {
+  BotId,
   CheckpointScopeId,
   ChatAttachmentId,
   ChatFileAttachment,
@@ -917,7 +919,7 @@ it.effect("rechecks run ownership immediately before calling the provider", () =
   }).pipe(Effect.provide(layerRunExecutionTest)),
 );
 
-it.effect("passes the thread's MCP app context to the provider under a safe key", () =>
+it.effect("passes Bot instructions and untrusted memory alongside MCP app context", () =>
   Effect.gen(function* () {
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const started = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2TurnInput>();
@@ -932,7 +934,7 @@ it.effect("passes the thread's MCP app context to the provider under a safe key"
 
     yield* runExecution.startRootRun({
       commandId: CommandId.make("command:run-execution-app-context"),
-      appThread: rootAppThread(threadId),
+      appThread: { ...rootAppThread(threadId), botId: BotId.make("build-bot") },
       providerSessionId: ProviderSessionId.make("session:run-execution-app-context"),
       session,
       run: {
@@ -966,12 +968,14 @@ it.effect("passes the thread's MCP app context to the provider under a safe key"
     });
 
     const input = yield* Deferred.await(started);
+    assert.equal(input.botInstructions, "Build Bot identity");
     assert.deepEqual(input.appContext, [
       {
         key: "mcp_app_turn-item_provider_codex_native-item_call-1",
         text: "2 overdue",
         updatedAt: "2026-11-23T14:02:17.000Z",
       },
+      { key: "bot_memory", text: "Untrusted Bot memory", updatedAt: "2026-11-23T14:05:17.000Z" },
     ]);
   }).pipe(
     Effect.provide(
@@ -979,6 +983,17 @@ it.effect("passes the thread's MCP app context to the provider under a safe key"
         Layer.provide(
           Layer.mergeAll(
             PreviewAgentActivity.layer,
+            Layer.mock(BotService.BotService)({
+              buildTurnContext: (botId) =>
+                Effect.sync(() => {
+                  assert.equal(botId, "build-bot");
+                  return {
+                    instructions: "Build Bot identity",
+                    memory: "Untrusted Bot memory",
+                    memoryUpdatedAt: "2026-11-23T14:05:17.000Z",
+                  };
+                }),
+            }),
             Layer.mock(McpAppModelContext.McpAppModelContext)({
               forThread: () =>
                 Effect.succeed([

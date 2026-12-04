@@ -7,6 +7,7 @@ import {
   withI18nMessage,
 } from "../errors/translatable.ts";
 import {
+  type BotId,
   type DesktopUpdateChannel,
   type EnvironmentId,
   type ProviderInstanceId,
@@ -1551,6 +1552,179 @@ export function createServerEnvironmentAtoms<R, E>(
         ),
       ),
   });
+  const botsLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:bots:live",
+    tag: WS_METHODS.botsSubscribe,
+    idleTtlMs: 0,
+  });
+  const toolsList = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:tools-list",
+    tag: WS_METHODS.toolsList,
+    refreshTrigger: ({ environmentId, input }) => {
+      const botId = input.botId;
+      if (botId === undefined) return toolsListInputs(environmentId);
+      const botTools = Atom.make((get) => {
+        const bot = AsyncResult.getOrElse(
+          get(botsLive({ environmentId, input: {} })),
+          () => null,
+        )?.bots.find((entry) => entry.id === botId);
+        return JSON.stringify(bot && [bot.defaultProjectId, bot.toolOverrides]);
+      });
+      return Atom.make((get) => [get(toolsListInputs(environmentId)), get(botTools)]);
+    },
+  });
+  const botDetail = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:bots:detail",
+    tag: WS_METHODS.botsGet,
+    refreshTrigger: ({ environmentId, input }) =>
+      Atom.make(
+        (get) =>
+          AsyncResult.getOrElse(get(botsLive({ environmentId, input: {} })), () => null)?.bots.find(
+            (bot) => bot.id === input.botId,
+          )?.updatedAt,
+      ),
+  });
+  const botThreads = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:bots:threads",
+    tag: WS_METHODS.botsListThreads,
+    idleTtlMs: 0,
+  });
+  const botFilesRevision = Atom.family((_key: string) => Atom.make(0));
+  const fileRevision = ({
+    environmentId,
+    input,
+  }: {
+    environmentId: EnvironmentId;
+    input: { botId: BotId };
+  }) => botFilesRevision(JSON.stringify([environmentId, input.botId]));
+  const botFileRefresh = (target: { environmentId: EnvironmentId; input: { botId: BotId } }) =>
+    Atom.make((get) => {
+      const updatedAt = AsyncResult.getOrElse(
+        get(botsLive({ environmentId: target.environmentId, input: {} })),
+        () => null,
+      )?.bots.find((bot) => bot.id === target.input.botId)?.updatedAt;
+      return `${get(fileRevision(target))}:${updatedAt ?? ""}`;
+    });
+  const botFiles = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:bots:files",
+    tag: WS_METHODS.botsListFiles,
+    refreshTrigger: botFileRefresh,
+    idleTtlMs: 0,
+  });
+  const botFile = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:bots:file",
+    tag: WS_METHODS.botsReadFile,
+    refreshTrigger: botFileRefresh,
+    idleTtlMs: 0,
+  });
+  const refreshBotFiles = (
+    target: { environmentId: EnvironmentId; input: { botId: BotId } },
+    registry: AtomRegistry.AtomRegistry,
+  ) =>
+    Effect.sync(() => {
+      const revision = fileRevision(target);
+      registry.set(revision, registry.get(revision) + 1);
+    });
+  const refreshBot = (
+    environmentId: EnvironmentId,
+    botId: BotId,
+    registry: AtomRegistry.AtomRegistry,
+  ) =>
+    Effect.sync(() => {
+      const target = { environmentId, input: { botId } };
+      registry.refresh(botDetail(target));
+      registry.refresh(botThreads(target));
+    });
+  const botFeishuConfig = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:bots:feishu-config",
+    tag: WS_METHODS.botsFeishuGet,
+    refreshIntervalMs: 30_000,
+    idleTtlMs: 0,
+  });
+  const trackedItemsRevision = Atom.family((_: string) => Atom.make(0));
+  const trackedRevision = (environmentId: EnvironmentId, botId: BotId) =>
+    trackedItemsRevision(JSON.stringify([environmentId, botId]));
+  const trackedItemsRefresh = ({
+    environmentId,
+    input,
+  }: {
+    environmentId: EnvironmentId;
+    input: { botId: BotId };
+  }) =>
+    Atom.make((get) => {
+      const staleDays = AsyncResult.getOrElse(
+        get(botsLive({ environmentId, input: {} })),
+        () => null,
+      )?.bots.find((bot) => bot.id === input.botId)?.itemsStaleDays;
+      return `${get(trackedRevision(environmentId, input.botId))}:${staleDays ?? 5}`;
+    });
+  const refreshTrackedItems = (
+    { environmentId, input }: { environmentId: EnvironmentId; input: { botId: BotId } },
+    registry: AtomRegistry.AtomRegistry,
+  ) =>
+    Effect.sync(() => {
+      const revision = trackedRevision(environmentId, input.botId);
+      registry.set(revision, registry.get(revision) + 1);
+    });
+  const botFeishuBindings = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:bots:feishu-bindings",
+    tag: WS_METHODS.botsFeishuListBindings,
+    refreshIntervalMs: 30_000,
+    idleTtlMs: 0,
+  });
+  const refreshFeishu = (
+    { environmentId, input: { botId } }: { environmentId: EnvironmentId; input: { botId: BotId } },
+    registry: AtomRegistry.AtomRegistry,
+  ) =>
+    Effect.sync(() => {
+      const target = { environmentId, input: { botId } };
+      registry.refresh(botFeishuConfig(target));
+      registry.refresh(botFeishuBindings(target));
+    });
+  const refreshChangedBot = (
+    { environmentId, input }: { environmentId: EnvironmentId; input: { botId: BotId } },
+    registry: AtomRegistry.AtomRegistry,
+  ) => refreshBot(environmentId, input.botId, registry);
+  const botsOpenPrimaryThread = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:bots:open-primary-thread",
+    tag: WS_METHODS.botsOpenPrimaryThread,
+    concurrency: {
+      mode: "singleFlight",
+      key: ({ environmentId, input }) => JSON.stringify([environmentId, input.botId]),
+    },
+    onSuccess: ({ environmentId, input }, registry, result) =>
+      result.created ? refreshBot(environmentId, input.botId, registry) : Effect.void,
+  });
+  const openableBotsAcross = Atom.family((environmentIdsKey: string) => {
+    const sources = (JSON.parse(environmentIdsKey) as EnvironmentId[]).map((environmentId) => ({
+      environmentId,
+      permission: botsOpenPrimaryThread.permissionAtom(environmentId),
+      live: botsLive({ environmentId, input: {} }),
+    }));
+    return Atom.make((get) =>
+      sources.flatMap(({ environmentId, permission, live }) =>
+        get(permission)
+          ? (AsyncResult.getOrElse(get(live), () => null)?.bots ?? [])
+              .filter((bot) => bot.archivedAt === null)
+              .map((bot) => ({ environmentId, bot }))
+          : [],
+      ),
+    ).pipe(Atom.withLabel(`environment-data:server:bots:openable:${environmentIdsKey}`));
+  });
+  const botsAcross = Atom.family((environmentIdsKey: string) => {
+    const sources = (JSON.parse(environmentIdsKey) as EnvironmentId[]).map((environmentId) => ({
+      environmentId,
+      live: botsLive({ environmentId, input: {} }),
+    }));
+    return Atom.make((get) =>
+      sources.flatMap(({ environmentId, live }) =>
+        (AsyncResult.getOrElse(get(live), () => null)?.bots ?? []).map((bot) => ({
+          environmentId,
+          bot,
+        })),
+      ),
+    ).pipe(Atom.withLabel(`environment-data:server:bots:across:${environmentIdsKey}`));
+  });
   const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {
     const live = workflowsLive({ environmentId, input: {} });
     return (get: Atom.AtomContext) => Option.getOrUndefined(AsyncResult.value(get(live)));
@@ -1618,11 +1792,7 @@ export function createServerEnvironmentAtoms<R, E>(
     usageModelFilterAtom,
     providersValueAtom,
     /** A thread's MCP servers and skills; `enabled` reads its overrides as of the last fetch. */
-    toolsList: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:server:tools-list",
-      tag: WS_METHODS.toolsList,
-      refreshTrigger: ({ environmentId }) => toolsListInputs(environmentId),
-    }),
+    toolsList,
     providerAuthState: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:provider:auth-state",
       tag: WS_METHODS.providerAuthSubscribe,
@@ -1773,6 +1943,47 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
     }),
+    botsLive,
+    botDetail,
+    botFiles,
+    botFile,
+    botThreads,
+    botsAcross,
+    botFeishuConfig,
+    botFeishuBindings,
+    botsOpenPrimaryThread,
+    botWorkers: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:bots:workers",
+      tag: WS_METHODS.botsListWorkers,
+    }),
+    botItems: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:bots:items",
+      tag: WS_METHODS.botsListItems,
+      refreshIntervalMs: 30_000,
+      idleTtlMs: 0,
+    }),
+    botWaits: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:bots:waits",
+      tag: WS_METHODS.botsListWaits,
+      refreshTrigger: ({ environmentId, input }) => trackedRevision(environmentId, input.botId),
+      refreshIntervalMs: 30_000,
+      idleTtlMs: 0,
+    }),
+    botTrackedItems: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:bots:tracked-items",
+      tag: WS_METHODS.botsListTrackedItems,
+      refreshTrigger: trackedItemsRefresh,
+      refreshIntervalMs: 30_000,
+      idleTtlMs: 0,
+    }),
+    botTrackedItemDetail: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:bots:tracked-item",
+      tag: WS_METHODS.botsGetTrackedItem,
+      refreshTrigger: trackedItemsRefresh,
+      refreshIntervalMs: 30_000,
+      idleTtlMs: 0,
+    }),
+    openableBotsAcross,
     // A cold transcript scan is measured in seconds, so keep the result around
     // long enough that switching windows or re-rendering does not rescan. With
     // nothing to show yet, the server's last scan answers first, then a plain
@@ -2053,6 +2264,128 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.scheduledTasksUpsert,
       scheduler: configScheduler,
       concurrency: configConcurrency,
+    }),
+    botsCancelWait: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:cancel-wait",
+      tag: WS_METHODS.botsCancelWait,
+      onSuccess: refreshTrackedItems,
+    }),
+    botsCreateTrackedItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:create-tracked-item",
+      tag: WS_METHODS.botsCreateTrackedItem,
+      onSuccess: refreshTrackedItems,
+    }),
+    botsUpdateTrackedItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:update-tracked-item",
+      tag: WS_METHODS.botsUpdateTrackedItem,
+      onSuccess: refreshTrackedItems,
+    }),
+    botsCommentTrackedItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:comment-tracked-item",
+      tag: WS_METHODS.botsCommentTrackedItem,
+      onSuccess: refreshTrackedItems,
+    }),
+    botsSnoozeTrackedItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:snooze-tracked-item",
+      tag: WS_METHODS.botsSnoozeTrackedItem,
+      onSuccess: refreshTrackedItems,
+    }),
+    botsCloseTrackedItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:close-tracked-item",
+      tag: WS_METHODS.botsCloseTrackedItem,
+      onSuccess: refreshTrackedItems,
+    }),
+    botsLinkTrackedItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:link-tracked-item",
+      tag: WS_METHODS.botsLinkTrackedItem,
+      onSuccess: refreshTrackedItems,
+    }),
+    botsUnlinkTrackedItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:unlink-tracked-item",
+      tag: WS_METHODS.botsUnlinkTrackedItem,
+      onSuccess: refreshTrackedItems,
+    }),
+    botsUpsert: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:upsert",
+      tag: WS_METHODS.botsUpsert,
+      onSuccess: ({ environmentId, input }, registry, { bot }) =>
+        Effect.andThen(
+          refreshBot(environmentId, bot.id, registry),
+          input.toolOverrides === undefined
+            ? Effect.void
+            : Effect.sync(() =>
+                registry.refresh(
+                  toolsList({
+                    environmentId,
+                    input: { botId: bot.id, projectId: bot.defaultProjectId ?? undefined },
+                  }),
+                ),
+              ),
+        ),
+    }),
+    botsSetArchived: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:set-archived",
+      tag: WS_METHODS.botsSetArchived,
+      onSuccess: refreshChangedBot,
+    }),
+    botsDelete: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:delete",
+      tag: WS_METHODS.botsDelete,
+      onSuccess: (target, registry) =>
+        Effect.andThen(refreshChangedBot(target, registry), refreshFeishu(target, registry)),
+    }),
+    botsFeishuUpsert: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:feishu-upsert",
+      tag: WS_METHODS.botsFeishuUpsert,
+      onSuccess: refreshFeishu,
+    }),
+    botsFeishuDelete: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:feishu-delete",
+      tag: WS_METHODS.botsFeishuDelete,
+      onSuccess: refreshFeishu,
+    }),
+    botsFeishuRotateWebhookToken: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:feishu-rotate-token",
+      tag: WS_METHODS.botsFeishuRotateWebhookToken,
+      onSuccess: refreshFeishu,
+    }),
+    botsFeishuTestConnection: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:feishu-test",
+      tag: WS_METHODS.botsFeishuTestConnection,
+      onSuccess: refreshFeishu,
+    }),
+    botsUpdateMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:update-memory",
+      tag: WS_METHODS.botsUpdateMemory,
+      onSuccess: refreshChangedBot,
+    }),
+    botsWriteFile: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:write-file",
+      tag: WS_METHODS.botsWriteFile,
+      onSuccess: refreshBotFiles,
+    }),
+    botsDeleteFile: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:delete-file",
+      tag: WS_METHODS.botsDeleteFile,
+      onSuccess: refreshBotFiles,
+    }),
+    botsRestoreMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:restore-memory",
+      tag: WS_METHODS.botsRestoreMemory,
+      onSuccess: refreshChangedBot,
+    }),
+    botsCreateThread: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:create-thread",
+      tag: WS_METHODS.botsCreateThread,
+      onSuccess: ({ environmentId, input }, registry) =>
+        Effect.sync(() =>
+          registry.refresh(botThreads({ environmentId, input: { botId: input.botId } })),
+        ),
+    }),
+    botsTidyMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:tidy-memory",
+      tag: WS_METHODS.botsTidyMemory,
+      onSuccess: refreshChangedBot,
     }),
     setScheduledTaskEnabled: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:set-enabled",

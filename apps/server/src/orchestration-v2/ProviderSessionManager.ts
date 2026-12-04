@@ -63,6 +63,8 @@ import {
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import { mergeThreadToolOverrides } from "@t3tools/shared/agentTools";
+import * as BotService from "../bots/BotService.ts";
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -500,6 +502,7 @@ export const layerWithOptions = (
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+      const bots = yield* Effect.serviceOption(BotService.BotService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const withEnvironmentReferences = Effect.fn(
@@ -553,8 +556,17 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.agentFeedback.mode),
             Effect.orElseSucceed(() => "off" as const),
           );
+      const readToolOverrides = Effect.fn("ProviderSessionManagerV2.readToolOverrides")(function* (
+        thread: OrchestrationV2AppThread,
+      ) {
+        const bot =
+          thread.botId == null || Option.isNone(bots)
+            ? undefined
+            : yield* bots.value.findSummary(thread.botId);
+        return mergeThreadToolOverrides(bot?.toolOverrides, thread.toolOverrides);
+      });
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
-        function* (threadId: ThreadId) {
+        function* (threadId: ThreadId, loadedThread?: OrchestrationV2AppThread) {
           if (Option.isNone(serverSettings))
             return {
               browser: true,
@@ -563,7 +575,8 @@ export const layerWithOptions = (
             };
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
-            const thread = yield* projectionStore.getThread(threadId);
+            const thread = loadedThread ?? (yield* projectionStore.getThread(threadId));
+            const toolOverrides = yield* readToolOverrides(thread);
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
               (entry) => entry.enableAgentBrowserAccess !== undefined,
@@ -585,7 +598,7 @@ export const layerWithOptions = (
                   // Project tool settings are keyed by id, so they apply without the project.
                   tools: yield* withEnvironmentReferences(
                     threadId,
-                    resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+                    resolveAgentTools(settings, thread.projectId, toolOverrides),
                   ),
                 };
             }
@@ -595,7 +608,7 @@ export const layerWithOptions = (
               device: settings.enableDeviceSupport && effective.enableAgentDeviceAccess,
               tools: yield* withEnvironmentReferences(
                 threadId,
-                resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+                resolveAgentTools(settings, thread.projectId, toolOverrides),
               ),
             };
           }).pipe(
@@ -609,8 +622,13 @@ export const layerWithOptions = (
                 // known to be off stays off.
                 const lastKnown = (yield* mcpSessions.read(threadId))?.tools?.disabledSkills ?? [];
                 const threadOff = yield* projectionStore.getThread(threadId).pipe(
-                  Effect.map((thread) =>
-                    Object.entries(thread.toolOverrides?.skills ?? {}).flatMap(([name, on]) =>
+                  Effect.flatMap((thread) =>
+                    readToolOverrides(thread).pipe(
+                      Effect.orElseSucceed(() => thread.toolOverrides),
+                    ),
+                  ),
+                  Effect.map((overrides) =>
+                    Object.entries(overrides?.skills ?? {}).flatMap(([name, on]) =>
                       on ? [] : [name],
                     ),
                   ),
@@ -624,6 +642,17 @@ export const layerWithOptions = (
               }),
             ),
           );
+        },
+      );
+      const readBotSessionTools = Effect.fn("ProviderSessionManagerV2.readBotSessionTools")(
+        function* (threadId: ThreadId) {
+          if (options.configureMcp === false || Option.isNone(bots)) return undefined;
+          const thread = yield* projectionStore
+            .findThread(threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (thread?.botId == null) return undefined;
+          const { tools } = yield* agentAccessSettings(threadId, thread);
+          return thread.readOnly === true ? agentTools([], tools.disabledSkills) : tools;
         },
       );
       const readLinkedEnvironments = Effect.gen(function* () {
@@ -712,7 +741,7 @@ export const layerWithOptions = (
                 const {
                   browser: browserToolsAvailable,
                   device: deviceToolsAvailable,
-                  tools,
+                  tools: configuredTools,
                 } = yield* agentAccessSettings(threadId);
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
@@ -727,10 +756,16 @@ export const layerWithOptions = (
                 if (Option.getOrElse(backgroundWait, () => false)) {
                   capabilities.add("background-wait");
                 }
-                const subagent = yield* projectionStore.getThread(threadId).pipe(
-                  Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
-                  Effect.orElseSucceed(() => false),
-                );
+                const threadRead = yield* Effect.result(projectionStore.getThread(threadId));
+                const thread = threadRead._tag === "Success" ? threadRead.success : null;
+                const subagent = thread?.lineage.relationshipToParent === "subagent";
+                const botId = thread?.botId ?? undefined;
+                const readOnly = threadRead._tag === "Failure" || thread?.readOnly === true;
+                const tools = readOnly
+                  ? botId === undefined
+                    ? EMPTY_MCP_PROVIDER_SESSION_TOOLS
+                    : agentTools([], configuredTools.disabledSkills)
+                  : configuredTools;
                 const existing = yield* mcpSessions.read(threadId);
                 if (existing !== undefined) {
                   // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -756,7 +791,9 @@ export const layerWithOptions = (
                     (Option.isNone(backgroundWait) ||
                       resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                     // A credential issued while the lineage read failed is replaced once it works.
-                    (resolved.thread.subagent === true) === subagent
+                    (resolved.thread.subagent === true) === subagent &&
+                    resolved.thread.botId === botId &&
+                    (resolved.thread.readOnly === true) === readOnly
                   ) {
                     // The credential stays; the user's tools are re-read on
                     // every prepare so a reopened process picks up an edit.
@@ -772,6 +809,8 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  ...(botId === undefined ? {} : { botId }),
+                  ...(readOnly ? { readOnly } : {}),
                 });
                 yield* mcpSessions.set({
                   ...credential.config,
@@ -2470,145 +2509,170 @@ export const layerWithOptions = (
       );
 
       /** A shared runtime reloads only this idle thread so the others keep their processes. */
-      const unloadForLinkedEnvironments = Effect.fn(
-        "ProviderSessionManager.unloadForLinkedEnvironments",
-      )(function* (input: {
-        readonly providerSessionId: ProviderSessionId;
-        readonly threadId: ThreadId;
-        readonly providerThread: OrchestrationV2ProviderThread;
-      }) {
-        const key = sessionKey(input.providerSessionId);
-        const entry = (yield* Ref.get(sessions)).get(key);
-        const loadedWith = entry?.linkedEnvironmentsByThread.get(input.threadId);
-        const unloadThread = entry?.runtime.unloadThread;
-        if (
-          entry === undefined ||
-          !entry.supportsMultipleProviderThreads ||
-          unloadThread === undefined ||
-          loadedWith === undefined ||
-          input.providerThread.nativeThreadRef === null
-        ) {
-          return;
-        }
-        const linkedEnvironments = yield* readLinkedEnvironments;
-        if (typeof linkedEnvironments !== "boolean" || linkedEnvironments === loadedWith) return;
-        yield* threadAttachment.withLock(
-          threadAttachmentKey(input),
-          Effect.gen(function* () {
-            if (hasBusyTurn(entry, input.providerThread.id)) return;
-            // Unloading ends the thread's background work; a failed probe keeps it loaded too.
-            const hasPendingWork =
-              entry.runtime.hasPendingBackgroundWorkForThread === undefined
-                ? false
-                : yield* entry.runtime
-                    .hasPendingBackgroundWorkForThread(input.providerThread, {
-                      includeSubagents: true,
-                    })
-                    .pipe(Effect.catchCause(() => Effect.succeed(true)));
-            if (hasPendingWork) return;
-            // Forget the load first so a timed-out unload still resumes natively next turn.
-            const unloading = yield* Ref.modify(sessions, (current) => {
-              const latest = current.get(key);
-              if (
-                latest?.runtime !== entry.runtime ||
-                latest.linkedEnvironmentsByThread.get(input.threadId) !== loadedWith ||
-                hasBusyTurn(latest, input.providerThread.id)
-              ) {
-                return [false, current] as const;
-              }
-              const loadedProviderThreadKeyByThread = new Map(
-                latest.loadedProviderThreadKeyByThread,
+      const unloadForConfiguration = Effect.fn("ProviderSessionManager.unloadForConfiguration")(
+        function* (input: {
+          readonly providerSessionId: ProviderSessionId;
+          readonly threadId: ThreadId;
+          readonly providerThread: OrchestrationV2ProviderThread;
+          readonly toolsChanged: boolean;
+        }) {
+          const key = sessionKey(input.providerSessionId);
+          const entry = (yield* Ref.get(sessions)).get(key);
+          const loadedWith = entry?.linkedEnvironmentsByThread.get(input.threadId);
+          const unloadThread = entry?.runtime.unloadThread;
+          if (
+            entry === undefined ||
+            !entry.supportsMultipleProviderThreads ||
+            unloadThread === undefined ||
+            !entry.loadedProviderThreadKeyByThread.has(input.threadId) ||
+            input.providerThread.nativeThreadRef === null
+          ) {
+            return;
+          }
+          const linkedEnvironments = yield* readLinkedEnvironments;
+          if (
+            !input.toolsChanged &&
+            (loadedWith === undefined ||
+              typeof linkedEnvironments !== "boolean" ||
+              linkedEnvironments === loadedWith)
+          )
+            return;
+          yield* threadAttachment.withLock(
+            threadAttachmentKey(input),
+            Effect.gen(function* () {
+              if (hasBusyTurn(entry, input.providerThread.id)) return;
+              // Unloading ends the thread's background work; a failed probe keeps it loaded too.
+              const hasPendingWork =
+                entry.runtime.hasPendingBackgroundWorkForThread === undefined
+                  ? false
+                  : yield* entry.runtime
+                      .hasPendingBackgroundWorkForThread(input.providerThread, {
+                        includeSubagents: true,
+                      })
+                      .pipe(Effect.catchCause(() => Effect.succeed(true)));
+              if (hasPendingWork) return;
+              // Forget the load first so a timed-out unload still resumes natively next turn.
+              const unloading = yield* Ref.modify(sessions, (current) => {
+                const latest = current.get(key);
+                if (
+                  latest?.runtime !== entry.runtime ||
+                  latest.linkedEnvironmentsByThread.get(input.threadId) !== loadedWith ||
+                  hasBusyTurn(latest, input.providerThread.id)
+                ) {
+                  return [false, current] as const;
+                }
+                const loadedProviderThreadKeyByThread = new Map(
+                  latest.loadedProviderThreadKeyByThread,
+                );
+                loadedProviderThreadKeyByThread.delete(input.threadId);
+                return [
+                  true,
+                  new Map(current).set(key, { ...latest, loadedProviderThreadKeyByThread }),
+                ] as const;
+              });
+              if (!unloading) return;
+              yield* unloadThread({ providerThread: input.providerThread }).pipe(
+                Effect.timeout(UNLOAD_THREAD_TIMEOUT_MS),
+                Effect.tap(() =>
+                  Ref.update(sessions, (current) => {
+                    const latest = current.get(key);
+                    if (latest?.runtime !== entry.runtime) return current;
+                    const linkedEnvironmentsByThread = new Map(latest.linkedEnvironmentsByThread);
+                    linkedEnvironmentsByThread.delete(input.threadId);
+                    return new Map(current).set(key, { ...latest, linkedEnvironmentsByThread });
+                  }),
+                ),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("orchestration-v2.driver-session.links-unload-failed", {
+                    providerSessionId: input.providerSessionId,
+                    threadId: input.threadId,
+                    cause,
+                  }),
+                ),
               );
-              loadedProviderThreadKeyByThread.delete(input.threadId);
-              return [
-                true,
-                new Map(current).set(key, { ...latest, loadedProviderThreadKeyByThread }),
-              ] as const;
-            });
-            if (!unloading) return;
-            yield* unloadThread({ providerThread: input.providerThread }).pipe(
-              Effect.timeout(UNLOAD_THREAD_TIMEOUT_MS),
-              Effect.tap(() =>
-                Ref.update(sessions, (current) => {
-                  const latest = current.get(key);
-                  if (latest?.runtime !== entry.runtime) return current;
-                  const linkedEnvironmentsByThread = new Map(latest.linkedEnvironmentsByThread);
-                  linkedEnvironmentsByThread.delete(input.threadId);
-                  return new Map(current).set(key, { ...latest, linkedEnvironmentsByThread });
-                }),
-              ),
-              Effect.catchCause((cause) =>
-                Effect.logWarning("orchestration-v2.driver-session.links-unload-failed", {
-                  providerSessionId: input.providerSessionId,
-                  threadId: input.threadId,
-                  cause,
-                }),
-              ),
-            );
-          }),
-        );
-      });
+            }),
+          );
+        },
+      );
 
       /** An exclusive runtime configures MCP at open, so it reopens once nothing would be lost. */
-      const releaseForLinkedEnvironments = Effect.fn(
-        "ProviderSessionManager.releaseForLinkedEnvironments",
-      )(function* (entry: LiveSessionEntry) {
-        if (
-          entry.supportsMultipleProviderThreads ||
-          entry.runtime.canResumeAfterRestart === false ||
-          entry.openedWithLinkedEnvironments === undefined ||
-          entry.busyTurns.size > 0
-        ) {
-          return;
-        }
-        const linkedEnvironments = yield* readLinkedEnvironments;
-        if (
-          typeof linkedEnvironments !== "boolean" ||
-          linkedEnvironments === entry.openedWithLinkedEnvironments
-        ) {
-          return;
-        }
-        const providerSessionId = entry.runtime.providerSessionId;
-        // Any activity during these reads bumps the generation and keeps the runtime.
-        const generation = entry.idleGeneration;
-        const hasPendingWork =
-          entry.runtime.hasPendingBackgroundWork === undefined
-            ? false
-            : yield* entry.runtime.hasPendingBackgroundWork.pipe(
-                Effect.catchCause(() => Effect.succeed(true)),
-              );
-        if (hasPendingWork) return;
-        // Checked under the request permit so a runless request mid-persist is not cancelled.
-        const hasUnfinishedRecords = Effect.forEach(entry.attachedThreadIds, (threadId) =>
-          projectionStore.getThreadRecords(threadId, ["runtimeRequests", "providerThreads"], {
-            runtimeRequestStatuses: ["pending"],
-          }),
-        ).pipe(
-          Effect.map((projections) =>
-            projections.some(
-              (projection) =>
-                projection.runtimeRequests.some(
-                  (request) =>
-                    request.responseCapability.type === "live" &&
-                    request.responseCapability.providerSessionId === providerSessionId,
-                ) ||
-                projection.providerThreads.some(
-                  (providerThread) =>
-                    providerThread.providerSessionId === providerSessionId &&
-                    (providerThread.pendingBackgroundTasks ?? []).length > 0,
-                ),
+      const releaseForConfiguration = Effect.fn("ProviderSessionManager.releaseForConfiguration")(
+        function* (entry: LiveSessionEntry, threadId: ThreadId) {
+          if (
+            entry.supportsMultipleProviderThreads ||
+            entry.runtime.canResumeAfterRestart === false ||
+            entry.busyTurns.size > 0
+          ) {
+            return;
+          }
+          const linkedEnvironments = yield* readLinkedEnvironments;
+          const botTools = yield* readBotSessionTools(threadId);
+          const appliedTools =
+            botTools === undefined ? undefined : yield* mcpSessions.read(threadId);
+          const toolsChanged =
+            appliedTools !== undefined && botTools?.fingerprint !== appliedTools.tools?.fingerprint;
+          if (
+            !toolsChanged &&
+            (entry.openedWithLinkedEnvironments === undefined ||
+              typeof linkedEnvironments !== "boolean" ||
+              linkedEnvironments === entry.openedWithLinkedEnvironments)
+          ) {
+            return;
+          }
+          const providerSessionId = entry.runtime.providerSessionId;
+          // Any activity during these reads bumps the generation and keeps the runtime.
+          const generation = entry.idleGeneration;
+          const hasPendingWork =
+            entry.runtime.hasPendingBackgroundWork === undefined
+              ? false
+              : yield* entry.runtime.hasPendingBackgroundWork.pipe(
+                  Effect.catchCause(() => Effect.succeed(true)),
+                );
+          if (hasPendingWork) return;
+          // Checked under the request permit so a runless request mid-persist is not cancelled.
+          const hasUnfinishedRecords = Effect.forEach(entry.attachedThreadIds, (threadId) =>
+            projectionStore.getThreadRecords(threadId, ["runtimeRequests", "providerThreads"], {
+              runtimeRequestStatuses: ["pending"],
+            }),
+          ).pipe(
+            Effect.map((projections) =>
+              projections.some(
+                (projection) =>
+                  projection.runtimeRequests.some(
+                    (request) =>
+                      request.responseCapability.type === "live" &&
+                      request.responseCapability.providerSessionId === providerSessionId,
+                  ) ||
+                  projection.providerThreads.some(
+                    (providerThread) =>
+                      providerThread.providerSessionId === providerSessionId &&
+                      (providerThread.pendingBackgroundTasks ?? []).length > 0,
+                  ),
+              ),
             ),
-          ),
-          Effect.orElseSucceed(() => true),
-        );
-        yield* releaseEntry({
-          providerSessionId,
-          reason: "idle_timeout",
-          detail: "Linked environments changed; reopening the provider session.",
-          onlyIfIdleGeneration: generation,
-          keepIf: hasUnfinishedRecords,
-        }).pipe(logReleaseFailure(providerSessionId));
-      });
+            Effect.orElseSucceed(() => true),
+          );
+          yield* releaseEntry({
+            providerSessionId,
+            reason: "idle_timeout",
+            detail: toolsChanged
+              ? "Bot tools changed; reopening the provider session."
+              : "Linked environments changed; reopening the provider session.",
+            onlyIfIdleGeneration: generation,
+            keepIf: hasUnfinishedRecords,
+          }).pipe(logReleaseFailure(providerSessionId));
+        },
+      );
+
+      const updateBotSessionTools = Effect.fn("ProviderSessionManager.updateBotSessionTools")(
+        function* (threadId: ThreadId, tools: McpProviderSessionTools | undefined) {
+          if (tools === undefined) return;
+          const session = yield* mcpSessions.read(threadId);
+          if (session !== undefined && session.tools?.fingerprint !== tools.fingerprint) {
+            yield* mcpSessions.set({ ...session, tools });
+          }
+        },
+      );
 
       const observeActivity = (
         providerSessionId: ProviderSessionId,
@@ -2826,22 +2890,34 @@ export const layerWithOptions = (
                 }),
               ),
               Effect.andThen(
-                unloadForLinkedEnvironments({
-                  providerSessionId,
-                  threadId,
-                  providerThread: input.providerThread,
-                }),
-              ),
-              Effect.andThen(
-                isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
-              ),
-              Effect.flatMap((loaded) =>
-                loaded
-                  ? Effect.succeed({
-                      loaded: input.providerThread,
-                      linkedEnvironments: undefined,
+                Effect.gen(function* () {
+                  const tools = yield* readBotSessionTools(threadId);
+                  const applied =
+                    tools === undefined ? undefined : yield* mcpSessions.read(threadId);
+                  yield* unloadForConfiguration({
+                    providerSessionId,
+                    threadId,
+                    providerThread: input.providerThread,
+                    toolsChanged:
+                      applied !== undefined && tools?.fingerprint !== applied.tools?.fingerprint,
+                  });
+                  if (
+                    yield* isProviderThreadLoaded({
+                      providerSessionId,
+                      threadId,
+                      providerThreadKey,
                     })
-                  : loadNatively(runtime.resumeThread(input)),
+                  ) {
+                    return { loaded: input.providerThread, linkedEnvironments: undefined };
+                  }
+                  if (
+                    runtime.providerSession.capabilities.sessions
+                      .supportsMultipleProviderThreadsPerSession
+                  ) {
+                    yield* updateBotSessionTools(threadId, tools);
+                  }
+                  return yield* loadNatively(runtime.resumeThread(input));
+                }),
               ),
               Effect.tap(({ loaded: providerThread, linkedEnvironments }) =>
                 markProviderThreadLoaded({
@@ -3476,7 +3552,7 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               const live = (yield* Ref.get(sessions)).get(key);
-              if (live !== undefined) yield* releaseForLinkedEnvironments(live);
+              if (live !== undefined) yield* releaseForConfiguration(live, input.threadId);
               const existing = (yield* Ref.get(sessions)).get(key);
               const target = {
                 providerSessionId: input.providerSessionId,

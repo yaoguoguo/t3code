@@ -108,6 +108,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   terminal: "terminal",
   review: PullRequestGlyph.pullRequest,
   copyThreadReference: "link",
+  bots: "robot",
 };
 
 function itemIcon(item: CommandPaletteItem): AppSymbolName {
@@ -305,7 +306,7 @@ export function CommandPalette(props: {
       .filter((match) => match.source === "user" || match.source === "assistant")
       .map((match) => [scopedThreadKey(match.environmentId, match.threadId), match]),
   );
-  const items = useMemo(() => {
+  const items = (() => {
     const actions: CommandPaletteItem[] = [
       {
         key: "newTask",
@@ -341,6 +342,13 @@ export function CommandPalette(props: {
         title: gt`Manage environments`,
         searchTerms: ["connections", "server", "remote"],
         run: () => openSettings(navigation, "SettingsEnvironments"),
+      },
+      {
+        key: "bots",
+        kind: "action",
+        title: gt`Open bots`,
+        searchTerms: ["bot", "soul", "memory"],
+        run: () => openSettings(navigation, "SettingsBots"),
       },
       {
         key: "scheduledTasks",
@@ -526,28 +534,8 @@ export function CommandPalette(props: {
         (left.threadSearch ? threadRecentUse(left.threadSearch) : 0),
     );
     return [...actions, ...projectItems, ...threadItems];
-  }, [
-    selectTab,
-    activeThread,
-    activeThreadRef,
-    environments.length,
-    canTriage,
-    canShareWithGuest,
-    canMoveThreads,
-    canMoveWorkspace,
-    navigation,
-    projects,
-    sidebarOrderedProjects,
-    runCommand,
-    savedConnectionsById,
-    selectDetail,
-    startTriage,
-    threads,
-    delegatedUnderParent,
-    triageEnvironmentId,
-    gt,
-  ]);
-  const rankedMessageKeys = useMemo(() => {
+  })();
+  const rankedMessageKeys = (() => {
     const subjectByKey = new Map(
       items.flatMap((item) => (item.threadSearch ? [[item.key, item.threadSearch] as const] : [])),
     );
@@ -560,7 +548,7 @@ export function CommandPalette(props: {
       now,
       { withoutTitleMatches: true },
     ).map(keyOf);
-  }, [items, now, query, search.matches]);
+  })();
   // Rows already shown keep their places when a slower environment answers.
   const [shownOrder, setShownOrder] = useState<ShownOrder | null>(null);
   const messageOrder = nextShownOrder(

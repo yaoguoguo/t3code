@@ -1,5 +1,6 @@
 import { isWebhookDedupeTemplate, scheduledTaskThreadMode } from "@t3tools/contracts";
 import type {
+  BotId,
   ModelSelection,
   ServerConfig,
   ProjectId,
@@ -204,6 +205,8 @@ export type ScheduledTaskDraft = {
   readonly prompt: string;
   readonly projectId: ProjectId | null;
   readonly threadId: ThreadId | null;
+  readonly botId: BotId | null;
+  readonly readOnly: boolean;
   readonly modelSelection: ModelSelection | null;
   readonly modelSelectionIsExplicit: boolean;
   readonly schedule: ScheduleDraft;
@@ -222,6 +225,8 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.prompt,
     draft.projectId,
     draft.threadId,
+    draft.botId,
+    draft.readOnly,
     draft.modelSelection?.instanceId,
     draft.modelSelection?.model,
     [...(draft.modelSelection?.options ?? [])]
@@ -296,6 +301,8 @@ export function createDraft(
     prompt: "",
     projectId,
     threadId: null,
+    botId: null,
+    readOnly: false,
     modelSelection,
     modelSelectionIsExplicit: false,
     schedule: DEFAULT_SCHEDULE,
@@ -316,6 +323,8 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     prompt: task.prompt,
     projectId: task.projectId,
     threadId: task.threadId,
+    botId: task.botId ?? null,
+    readOnly: task.readOnly === true,
     modelSelection: task.modelSelection,
     modelSelectionIsExplicit: true,
     schedule: scheduleDraftForTask(task),

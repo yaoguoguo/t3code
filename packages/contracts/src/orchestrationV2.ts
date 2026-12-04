@@ -13,6 +13,7 @@ import {
   AgentFeedbackTrace,
 } from "./agentFeedback.ts";
 import {
+  BotId,
   GitRefName,
   CheckpointId,
   CheckpointRef,
@@ -564,6 +565,8 @@ export function missingWorkspacePath(message: string | null | undefined): string
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
+  botId: Schema.optional(Schema.NullOr(BotId)),
+  readOnly: Schema.optional(Schema.Boolean),
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
   providerInstanceId: ProviderInstanceId,
@@ -2523,8 +2526,11 @@ export type OrchestrationV2LatestVisibleMessageSummary =
 export const OrchestrationV2ThreadShell = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
+  botId: Schema.optional(Schema.NullOr(BotId)),
+  readOnly: Schema.optional(Schema.Boolean),
   projectId: ProjectId,
   title: Schema.String,
+  titleRenamed: OrchestrationV2AppThread.fields.titleRenamed,
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -3449,6 +3455,9 @@ export const OrchestrationV2Command = Schema.Union([
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     threadId: ThreadId,
+    /** Server-owned; client dispatch strips this field. */
+    botId: Schema.optional(Schema.NullOr(BotId)),
+    readOnly: Schema.optional(Schema.Boolean),
     projectId: ProjectId,
     title: TrimmedNonEmptyString,
     titleRenamed: Schema.optional(Schema.Boolean),
@@ -3747,6 +3756,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("message.dispatch"),
+    botNotification: Schema.optional(BotId),
     notification: Schema.optional(OrchestrationV2Notification),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
     guestMessageId: Schema.optional(GuestMessageId),
@@ -3934,6 +3944,8 @@ export const OrchestrationV2Command = Schema.Union([
     parentThreadId: ThreadId,
     parentRunId: RunId,
     parentNodeId: NodeId,
+    botId: Schema.optional(BotId),
+    toolOverrides: Schema.optional(ThreadToolOverrides),
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
     modelSelection: ModelSelection,

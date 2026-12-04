@@ -1,9 +1,11 @@
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import { scheduledTaskBotLabel, scheduledTaskBotOptions } from "@t3tools/client-runtime/bots";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
+  BotId,
   clampManagedRuntimeMode,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
@@ -50,6 +52,7 @@ import { AppState, Platform, Pressable, TextInput as RNTextInput, View } from "r
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Button } from "../../components/ui/Button";
+import { Chip } from "../../components/ui/Chip";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import {
@@ -688,6 +691,7 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
                         prompt: current.draft.prompt,
                         schedule: current.draft.schedule,
                         enabled: current.draft.enabled,
+                        readOnly: current.draft.readOnly,
                       },
                     },
               );
@@ -740,6 +744,8 @@ function TaskForm({
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
+  const bots = useEnvironmentQuery(serverEnvironment.botsLive({ environmentId, input: {} }));
+  const botOptions = scheduledTaskBotOptions(bots.data?.bots ?? [], draft.botId, m);
   // Pinned first. The chosen project stays listed after it is archived.
   const projects = useProjects()
     .filter(
@@ -808,6 +814,7 @@ function TaskForm({
     if (!current || current.environmentId !== environmentId) return;
     const draft = current.draft;
     if (
+      !canOperate ||
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
       submissionPending.current ||
       saving ||
@@ -879,6 +886,8 @@ function TaskForm({
       modelSelection: withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
       schedule,
       enabled: draft.enabled,
+      botId: draft.botId,
+      readOnly: draft.readOnly,
       threadId: draft.threadId,
       ...(draft.threadId === null && draft.task?.threadId != null ? { unbindThread: true } : {}),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
@@ -1023,6 +1032,48 @@ function TaskForm({
               saving || dictationPending || environmentUnavailable || draft.threadId !== null
             }
           />
+        </SettingsSection>
+
+        <SettingsSection
+          title={gt`Bot and access`}
+          footer={gt`Look-around runs in plan mode and blocks destructive tools. A bound bot can still send alerts with bot_notify_primary.`}
+        >
+          <SelectRow
+            label={gt`Bot`}
+            value={
+              botOptions.find((option) => option.value === (draft.botId ?? ""))?.label ?? gt`None`
+            }
+            actions={
+              canOperate && !saving && !environmentUnavailable
+                ? botOptions.map((option) => ({
+                    id: `bot:${option.value}`,
+                    title: option.label,
+                    state: option.value === (draft.botId ?? "") ? "on" : undefined,
+                  }))
+                : []
+            }
+            onSelect={(id) => {
+              const option = botOptions.find((option) => id === `bot:${option.value}`);
+              if (!option) return;
+              setEnvironmentDraft((current) => ({
+                ...current,
+                botId: option.value ? BotId.make(option.value) : null,
+              }));
+            }}
+          />
+          <View className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3">
+            <Text textRole="body" className="min-w-0 flex-1 text-foreground">
+              {gt`Read-only look-around`}
+            </Text>
+            <ThemedSwitch
+              accessibilityLabel={gt`Read-only look-around`}
+              value={draft.readOnly}
+              disabled={!canOperate || saving || environmentUnavailable}
+              onValueChange={(readOnly) =>
+                setEnvironmentDraft((current) => ({ ...current, readOnly }))
+              }
+            />
+          </View>
         </SettingsSection>
 
         <SettingsSection
@@ -1585,6 +1636,11 @@ function EnvironmentTasks({
   const visibleTasks = tasks.data?.tasks.filter(
     (task) => projectIds === null || projectIds.includes(task.projectId),
   );
+  const bots = useEnvironmentQuery(
+    visibleTasks?.some((task) => task.botId != null)
+      ? serverEnvironment.botsLive({ environmentId, input: {} })
+      : null,
+  );
   const canOperate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
   );
@@ -1669,6 +1725,21 @@ function EnvironmentTasks({
               <Text textRole="body" className="text-foreground" numberOfLines={1}>
                 {task.title}
               </Text>
+              {task.botId != null || task.readOnly ? (
+                <View className="flex-row flex-wrap gap-1">
+                  {task.botId != null ? (
+                    <Chip
+                      size="small"
+                      label={scheduledTaskBotLabel(
+                        bots.data?.bots.find((bot) => bot.id === task.botId),
+                        task.botId,
+                        m,
+                      )}
+                    />
+                  ) : null}
+                  {task.readOnly ? <Chip size="small" label={gt`Read-only`} /> : null}
+                </View>
+              ) : null}
               <Text className="text-sm text-foreground-muted" numberOfLines={2}>
                 {!task.enabled
                   ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · Paused`

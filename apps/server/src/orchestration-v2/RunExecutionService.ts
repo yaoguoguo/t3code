@@ -1,6 +1,7 @@
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
+  BotError,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   CommandId,
@@ -34,6 +35,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -42,6 +44,7 @@ import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as BotService from "../bots/BotService.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -735,6 +738,7 @@ export const layer: Layer.Layer<
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const bots = Option.getOrUndefined(yield* Effect.serviceOption(BotService.BotService));
     const previewAgentActivity = yield* PreviewAgentActivity.PreviewAgentActivity;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
@@ -1335,7 +1339,7 @@ export const layer: Layer.Layer<
                 input.loadDroppedInlineHandoffs !== undefined
                   ? yield* input.loadDroppedInlineHandoffs()
                   : undefined;
-              return yield* writeFinalRunEvents({
+              const committed = yield* writeFinalRunEvents({
                 run: input.run,
                 rootNode: input.rootNode,
                 checkpointScope: input.checkpointScope,
@@ -1369,6 +1373,24 @@ export const layer: Layer.Layer<
                 failureItemPersisted: settledTerminal.status === "failed",
                 refreshAfterTurn,
               });
+              if (
+                committed &&
+                settledTerminal.status === "completed" &&
+                settledTerminal.promptDropped !== true &&
+                input.message.createdBy === "user" &&
+                input.appThread.readOnly !== true &&
+                input.appThread.botId != null &&
+                bots !== undefined
+              ) {
+                yield* bots
+                  .markFirstRunCompleted(input.appThread.botId, input.appThread.id)
+                  .pipe(
+                    Effect.catch((error) =>
+                      Effect.logWarning("Could not complete Bot onboarding", error),
+                    ),
+                  );
+              }
+              return committed;
             },
             (effect) =>
               effect.pipe(
@@ -2284,10 +2306,50 @@ export const layer: Layer.Layer<
           }),
         );
         yield* touchMcpCredential;
-        const appContext = yield* McpAppModelContext.forProvider(
+        const appNotes = yield* McpAppModelContext.forProvider(
           mcpAppModelContext,
           input.run.threadId,
         );
+        const botContext = yield* Effect.exit(
+          input.appThread.botId == null
+            ? Effect.undefined
+            : bots === undefined
+              ? Effect.fail(new BotError({ reason: "storage" }))
+              : bots
+                  .buildTurnContext(input.appThread.botId, {
+                    threadId: input.appThread.id,
+                    readOnly: input.appThread.readOnly === true,
+                    usesHome: input.appThread.worktreePath === null,
+                    isPrimaryThread:
+                      input.message.createdBy === "user" && input.appThread.worktreePath === null,
+                  })
+                  .pipe(
+                    Effect.catchIf(
+                      (error) => error.reason === "not-found",
+                      () => Effect.undefined,
+                    ),
+                  ),
+        );
+        const bot = Exit.isSuccess(botContext) ? botContext.value : undefined;
+        const mentionHint =
+          bots === undefined ||
+          input.resume === true ||
+          input.appThread.readOnly === true ||
+          !input.message.text.includes("bot:")
+            ? ""
+            : yield* bots
+                .resolveMentionHint(input.message.text, input.appThread.botId ?? undefined)
+                .pipe(Effect.orElseSucceed(() => ""));
+        const appContext = bot?.memory
+          ? [
+              ...appNotes,
+              {
+                key: "bot_memory",
+                text: bot.memory,
+                ...(bot.memoryUpdatedAt === null ? {} : { updatedAt: bot.memoryUpdatedAt }),
+              },
+            ]
+          : appNotes;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2305,10 +2367,17 @@ export const layer: Layer.Layer<
           attemptId: input.attemptId,
           rootNodeId: input.rootNode.id,
           providerThread: input.providerThread,
-          message: input.message,
+          message:
+            mentionHint === ""
+              ? input.message
+              : {
+                  ...input.message,
+                  text: `${input.message.text}\n\n${mentionHint}`,
+                },
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),
+          ...(bot === undefined ? {} : { botInstructions: bot.instructions }),
         };
         // Check after the context read: ingestion can settle the run while
         // it awaits. A failed ownership read fails the start below.
@@ -2371,7 +2440,7 @@ export const layer: Layer.Layer<
                             ),
                     ),
                   );
-        yield* Effect.andThen(shouldStart, startTurn).pipe(
+        yield* Effect.andThen(shouldStart, Effect.andThen(botContext, startTurn)).pipe(
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>

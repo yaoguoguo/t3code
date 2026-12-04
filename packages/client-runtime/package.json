@@ -51,6 +51,10 @@
       "types": "./src/contractLabels.ts",
       "default": "./src/contractLabels.ts"
     },
+    "./bots": {
+      "types": "./src/bots.ts",
+      "default": "./src/bots.ts"
+    },
     "./workflows": {
       "types": "./src/workflows.ts",
       "default": "./src/workflows.ts"

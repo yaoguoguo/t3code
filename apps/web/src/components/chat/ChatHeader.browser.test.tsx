@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { BotId, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -20,18 +20,35 @@ vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) 
 vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
   useThreadActionMenu: () => ({ openMenu, closeMenu: () => {}, readMenu: () => null }),
 }));
+vi.mock(import("../../state/server"), async (importOriginal) => {
+  const [actual, { AsyncResult, Atom }] = await Promise.all([
+    importOriginal(),
+    import("effect/reactivity"),
+  ]);
+  const bots = Atom.make(AsyncResult.success({ bots: [{ id: "research", name: "Research" }] }));
+  return {
+    ...actual,
+    serverEnvironment: { ...actual.serverEnvironment, botsLive: (() => bots) as never },
+  };
+});
 
 import { render, stubGlobal } from "../../../test/render";
 import { ChatHeader } from "./ChatHeader";
 
-function header(title: string) {
+function header(
+  title: string,
+  flags?: { activeBotId: BotId; readOnly: boolean },
+  onInspectBot = () => {},
+) {
   return (
     <>
       <ChatHeader
+        {...flags}
         activeThreadEnvironmentId={EnvironmentId.make("environment")}
         activeThreadId={ThreadId.make("thread")}
         activeThreadTitle={title}
         isServerThread
+        onInspectBot={onInspectBot}
         activeProject={null}
         parentThreadLink={null}
         onOpenThread={() => {}}
@@ -42,6 +59,23 @@ function header(title: string) {
     </>
   );
 }
+
+it("opens the inspector from the bot breadcrumb and keeps the read-only status", async () => {
+  const inspect = vi.fn();
+  await using screen = await render(
+    header("Look-around", { activeBotId: BotId.make("research"), readOnly: true }, inspect),
+  );
+  const breadcrumb = screen.getByRole("navigation", { name: "Thread breadcrumb" });
+  await breadcrumb.getByRole("button", { name: "Research" }).click();
+  expect(inspect).toHaveBeenCalledOnce();
+  await expect.element(screen.getByText("Read-only", { exact: true })).toBeVisible();
+  await screen.rerender(
+    header("Look-around", { activeBotId: BotId.make("missing"), readOnly: true }),
+  );
+  await expect
+    .element(breadcrumb.getByRole("button", { name: "Bot", exact: true }))
+    .toHaveAttribute("aria-haspopup", "dialog");
+});
 
 it.each(["blur", "Enter"] as const)(
   "preserves a concurrent title update when an untouched rename ends with %s",

@@ -44,6 +44,42 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("allows Bot readers to observe metadata and requires operate scope for every mutation", () => {
+    for (const method of [
+      WS_METHODS.botsSubscribe,
+      WS_METHODS.botsGet,
+      WS_METHODS.botsListFiles,
+      WS_METHODS.botsReadFile,
+      WS_METHODS.botsListWorkers,
+      WS_METHODS.botsListItems,
+      WS_METHODS.botsListWaits,
+      WS_METHODS.botsListThreads,
+      WS_METHODS.botsFeishuGet,
+      WS_METHODS.botsFeishuListBindings,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
+    }
+    for (const method of [
+      WS_METHODS.botsUpsert,
+      WS_METHODS.botsCancelWait,
+      WS_METHODS.botsSetArchived,
+      WS_METHODS.botsDelete,
+      WS_METHODS.botsOpenPrimaryThread,
+      WS_METHODS.botsCreateThread,
+      WS_METHODS.botsTidyMemory,
+      WS_METHODS.botsUpdateMemory,
+      WS_METHODS.botsWriteFile,
+      WS_METHODS.botsDeleteFile,
+      WS_METHODS.botsRestoreMemory,
+      WS_METHODS.botsFeishuUpsert,
+      WS_METHODS.botsFeishuDelete,
+      WS_METHODS.botsFeishuRotateWebhookToken,
+      WS_METHODS.botsFeishuTestConnection,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
+  });
+
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,

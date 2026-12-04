@@ -4,6 +4,7 @@ import * as NodeUtil from "node:util";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it, vi } from "@effect/vitest";
 import {
+  BotId,
   CommandId,
   ProjectId,
   ProviderInstanceId,
@@ -832,11 +833,10 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("an unbound task's launch carries its name as a chosen title", () =>
+it.effect("skips a paused Bot's look-around and launches a read-only thread after resume", () =>
   Effect.gen(function* () {
-    const launchInputs = yield* Ref.make<
-      Array<{ readonly title: string; readonly titleRenamed: boolean | undefined }>
-    >([]);
+    const launchInputs = yield* Ref.make<Array<ThreadLaunchService.ThreadLaunchInput>>([]);
+    const poll = yield* Ref.make<Effect.Effect<void>>(Effect.void);
     const launched = ThreadId.make("thread:named-task");
     const layer = ScheduledTaskService.layer.pipe(
       Layer.provide(
@@ -844,10 +844,9 @@ it.effect("an unbound task's launch carries its name as a chosen title", () =>
           ManagedPolicy.layerTest(),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             launch: (input) =>
-              Ref.update(launchInputs, (all) => [
-                ...all,
-                { title: input.title, titleRenamed: input.titleRenamed },
-              ]).pipe(Effect.as({ threadId: launched, resumed: false } as never)),
+              Ref.update(launchInputs, (all) => [...all, input]).pipe(
+                Effect.as({ threadId: launched, resumed: false } as never),
+              ),
           }),
           Layer.mock(ThreadManagementService.ThreadManagementService)({}),
           Layer.mock(SecretRequests.SecretRequests)({}),
@@ -856,14 +855,28 @@ it.effect("an unbound task's launch carries its name as a chosen title", () =>
             isScratchProject: () => Effect.succeed(false),
           }),
           NodeCrypto.layer,
-          Layer.succeed(Scheduler.Scheduler, { register: () => Effect.void }),
+          Layer.succeed(Scheduler.Scheduler, {
+            register: <E, R>(name: string, run: Effect.Effect<void, E, R>) =>
+              Effect.gen(function* () {
+                if (name === "scheduled-tasks") {
+                  const context = yield* Effect.context<R>();
+                  yield* Ref.set(poll, run.pipe(Effect.provideContext(context), Effect.orDie));
+                }
+              }),
+          }),
         ),
       ),
     );
     yield* Effect.gen(function* () {
       const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      const botId = BotId.make("triage-bot");
+      yield* sql`INSERT INTO bots (id, name, slug, created_at, updated_at, tool_overrides_json)
+        VALUES (${botId}, 'Triage', 'triage', 'now', 'now', ${JSON.stringify({
+          mcpServers: { tracker: false },
+        })})`;
       const id = ScheduledTaskId.make("task:named");
-      yield* service.upsert({
+      const input = {
         id,
         title: "Nightly triage",
         prompt: "Triage new issues",
@@ -875,12 +888,39 @@ it.effect("an unbound task's launch carries its name as a chosen title", () =>
         runtimeMode: "full-access",
         interactionMode: "default",
         threadMode: "new_thread",
-      } as const);
-      yield* service.runNow({ id });
+        botId,
+        readOnly: true,
+      } as const;
+      const invalid = yield* service
+        .upsert({ ...input, botId: BotId.make("missing") })
+        .pipe(Effect.flip);
+      assert.include(invalid.message, "does not exist");
+      const { task } = yield* service.upsert(input);
+      assert.equal(task.botId, botId);
+      assert.isTrue(task.readOnly);
+      yield* sql`UPDATE bots SET enabled = 0 WHERE id = ${botId}`;
+      yield* TestClock.adjust("1 minute");
+      yield* Ref.get(poll).pipe(Effect.flatten);
+      const skipped = (yield* service.list()).tasks[0];
+      assert.isTrue(skipped?.enabled);
+      assert.equal(skipped?.runCount, 0);
+      assert.notEqual(skipped?.nextRunAt, task.nextRunAt);
+      assert.isEmpty(yield* Ref.get(launchInputs));
+      assert.include((yield* service.runNow({ id }).pipe(Effect.flip)).message, "Bot is paused");
+      yield* sql`UPDATE bots SET enabled = 1 WHERE id = ${botId}`;
+      yield* TestClock.adjust("1 minute");
+      yield* Ref.get(poll).pipe(Effect.flatten);
 
-      assert.deepEqual(yield* Ref.get(launchInputs), [
-        { title: "Nightly triage", titleRenamed: true },
-      ]);
+      const launches = yield* Ref.get(launchInputs);
+      assert.lengthOf(launches, 1);
+      assert.include(launches[0]!, {
+        title: "Nightly triage",
+        titleRenamed: true,
+        interactionMode: "plan",
+        botId,
+        readOnly: true,
+      });
+      assert.isUndefined(launches[0]?.toolOverrides);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

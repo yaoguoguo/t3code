@@ -12,6 +12,7 @@ import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as Metrics from "../observability/Metrics.ts";
+import * as FeishuBotService from "../bots/feishu/FeishuBotService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as RelayDeliveryProof from "./RelayDeliveryProof.ts";
@@ -41,6 +42,7 @@ export const layer = HttpApiBuilder.group(
     const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
     const relayDeliveryProof = yield* RelayDeliveryProof.RelayDeliveryProof;
     const workflows = yield* Workflows.Workflows;
+    const feishu = yield* FeishuBotService.FeishuBotService;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     /**
      * The endpoint is raw so the signature is checked over the exact body
@@ -103,6 +105,31 @@ export const layer = HttpApiBuilder.group(
       const relayParent = Option.isSome(relay)
         ? HttpTraceContext.fromHeaders(request.headers)
         : Option.none<Tracer.ExternalSpan>();
+      if (params.hookId.startsWith(FeishuBotService.HOOK_PREFIX)) {
+        if (request.method !== "POST")
+          return json(405, { error: "method_not_allowed" }, "method_not_allowed", {
+            allow: "POST",
+          });
+        const result = yield* feishu
+          .handleWebhook({ ...params, headers, rawBody: body.value })
+          .pipe(Effect.result);
+        if (Result.isFailure(result)) return json(500, { error: "internal_error" }, "error");
+        switch (result.success._tag) {
+          case "challenge":
+            return json(200, { challenge: result.success.challenge }, "challenge");
+          case "accepted":
+          case "ignored":
+            return json(200, {}, result.success._tag);
+          case "invalid":
+            return json(400, { error: "invalid_request" }, "invalid");
+          case "not_found":
+            return json(404, { error: "hook_not_found" }, "not_found");
+          case "rejected_signature":
+            return json(401, { error: "invalid_signature" }, "rejected_signature");
+          case "blocked_by_policy":
+            return json(403, { error: "blocked_by_policy" }, "blocked_by_policy");
+        }
+      }
       if (params.hookId.startsWith(Workflows.HOOK_PREFIX)) {
         if (ManagedPolicy.deniedBy(managedPolicy, "webhookTasks") !== undefined) {
           return json(403, { error: "blocked_by_policy" }, "blocked_by_policy");

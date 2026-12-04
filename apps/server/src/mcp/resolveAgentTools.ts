@@ -76,6 +76,7 @@ export function listAgentTools(input: {
       return {
         name,
         summary: mcpServerTransportSummary(server.transport),
+        transport: server.transport.type,
         definedBy: own && projectEntries[name]!.transport !== undefined ? "project" : "settings",
         settingsEnabled: server.enabled,
         enabled: effective.mcpServers[name]!.enabled,

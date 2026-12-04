@@ -21,6 +21,11 @@ import { GitWorkflowService } from "../git/GitWorkflowService.ts";
 import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import { TaskFolders } from "../workspace/TaskFolders.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as BotService from "../bots/BotService.ts";
+import * as BotItemsService from "../bots/BotItemsService.ts";
+import * as BotWaitsService from "../bots/BotWaitsService.ts";
+import * as FeishuBotService from "../bots/feishu/FeishuBotService.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { PreviewAutomationBroker } from "../mcp/PreviewAutomationBroker.ts";
 import {
@@ -139,6 +144,11 @@ const codexAdditionalContext = () =>
     .join("");
 
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
+  Layer.provide(Layer.mock(BotService.BotService)({})),
+  Layer.provide(Layer.mock(BotItemsService.BotItemsService)({})),
+  Layer.provide(Layer.mock(BotWaitsService.BotWaitsService)({})),
+  Layer.provide(Layer.mock(FeishuBotService.FeishuBotService)({})),
+  Layer.provide(Layer.mock(ProjectStore.ProjectStoreV2)({})),
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(toolHandlerServices),
 );
@@ -177,6 +187,7 @@ it.effect("agent context matches the committed budget", () =>
               const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
               return (
                 enabledWhen !== McpInvocationContext.hiddenFromThreads &&
+                enabledWhen !== McpInvocationContext.hiddenOutsideBotThreads &&
                 enabledWhen !== McpInvocationContext.linkedCallersOnly
               );
             })

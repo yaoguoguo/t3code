@@ -18,6 +18,7 @@ import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
   type ApplicationStoredEvent,
+  BotId,
   CheckpointId,
   CheckpointRef,
   CommandId,
@@ -1408,6 +1409,51 @@ const layerSharedApplicationDataPlaneTest = Layer.mergeAll(
 );
 
 it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
+  it.effect("posts a server Bot wait notification to its own chat without starting a run", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const threadId = ThreadId.make("bot-expiry-target");
+      const botId = BotId.make("bot-expiry");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("bot-expiry-create"),
+        threadId,
+        botId,
+        projectId: ProjectId.make("bot-expiry-project"),
+        title: "Bot expiry",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const notification = {
+        commandId: CommandId.make("bot-expiry-notify"),
+        messageId: MessageId.make("bot-expiry-message"),
+        botId,
+        threadId,
+        text: "Wait expired before any change",
+      };
+      yield* threads.postBotNotification(notification);
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.isEmpty(projection.runs);
+      assert.equal(projection.messages[0]?.text, notification.text);
+      assert.equal(projection.messages[0]?.createdBy, "system");
+      assert.equal(projection.turnItems[0]?.type, "notification");
+      yield* threads
+        .postBotNotification({
+          ...notification,
+          commandId: CommandId.make("bot-notify-self"),
+          messageId: MessageId.make("bot-self-notification"),
+          senderThreadId: threadId,
+        })
+        .pipe(Effect.flip);
+    }),
+  );
+
   const seedFailingRollbackThread = (name: string) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

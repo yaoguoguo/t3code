@@ -10,7 +10,21 @@ import {
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { applyThreadToolOverrides, withThreadToolOverride } from "./agentTools.ts";
+import {
+  applyThreadToolOverrides,
+  mergeThreadToolOverrides,
+  withThreadToolOverride,
+} from "./agentTools.ts";
+
+it("layers explicit thread switches over Bot defaults, including differently cased skills", () => {
+  expect(
+    mergeThreadToolOverrides(
+      { mcpServers: { tracker: true, notes: false }, skills: { Review: false } },
+      { mcpServers: { tracker: false }, skills: { review: true } },
+    ),
+  ).toEqual({ mcpServers: { tracker: false, notes: false }, skills: { review: true } });
+  expect(mergeThreadToolOverrides({ mcpServers: {} }, { skills: {} })).toBeUndefined();
+});
 import { resolveProjectSettings } from "./projectSettings.ts";
 import { applyServerSettingsPatch } from "./serverSettings.ts";
 

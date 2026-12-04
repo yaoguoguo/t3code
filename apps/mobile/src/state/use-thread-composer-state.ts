@@ -626,7 +626,7 @@ export function useThreadComposerState(input: {
       !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
     )
       return null;
-    if (!selectedThreadShell) {
+    if (!selectedThreadShell || selectedThreadShell.archivedAt !== null) {
       return null;
     }
     // Before thread creation succeeds, follow-ups could become orphaned and be dropped by the drain.
@@ -973,6 +973,7 @@ export function useThreadComposerState(input: {
     if (
       input.workspaceMissing ||
       !selectedThreadShell ||
+      selectedThreadShell.archivedAt !== null ||
       selectedThreadCreation !== null ||
       (selectedEnvironmentRuntime?.connectionState === "connected" &&
         !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope))

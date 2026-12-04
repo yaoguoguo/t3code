@@ -5,6 +5,7 @@ import { assert, it } from "@effect/vitest";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
+  BotId,
   EnvironmentId,
   MessageId,
   type ModelSelection,
@@ -53,6 +54,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as BotService from "../bots/BotService.ts";
 import {
   CodexProviderCapabilitiesV2,
   normalizeCodexThreadLoadModelSelection,
@@ -313,6 +315,7 @@ function makeThreadCreatedEvent(input: {
   readonly projectId?: ProjectId;
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly botId?: BotId;
 }) {
   return Effect.gen(function* () {
     const projectId =
@@ -354,6 +357,7 @@ function makeThreadCreatedEvent(input: {
       lastVisitedAt: null,
       deletedAt: null,
       ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+      ...(input.botId === undefined ? {} : { botId: input.botId }),
     };
     return {
       id: yield* input.idAllocator.allocate.event({ threadId: input.threadId }),
@@ -741,6 +745,7 @@ function layerTest(input: {
     readonly resume: Deferred.Deferred<void>;
   };
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
+  readonly botLayer?: Layer.Layer<BotService.BotService>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
 }) {
@@ -853,6 +858,7 @@ function layerTest(input: {
           layerTestStores,
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
+          ...(input.botLayer === undefined ? [] : [input.botLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
         ),
       ),
@@ -3041,6 +3047,110 @@ it.effect("ProviderSessionManagerV2 honors a project browser-access opt-out", ()
     assert.isDefined(captured);
     assert.equal(captured?.browserToolsAvailable, false);
   }),
+);
+
+it.effect.each([false, true])(
+  "reloads live Bot tool defaults without replacing explicit thread overrides (shared=%s)",
+  (shared) =>
+    Effect.gen(function* () {
+      const botId = BotId.make("live-tools");
+      const state = yield* Ref.make(emptyState);
+      const overrides = yield* Ref.make<ThreadToolOverrides>({
+        mcpServers: { tracker: false },
+        skills: { review: false, lint: false },
+      });
+      const botLayer = Layer.mock(BotService.BotService)({
+        findSummary: (id) =>
+          Ref.get(overrides).pipe(
+            Effect.map((toolOverrides) => ({
+              id,
+              toolOverrides,
+              name: "Live tools",
+              slug: "live-tools",
+              defaultProjectId: null,
+              primaryThreadId: null,
+              modelSelection: null,
+              runtimeMode: null,
+              interactionMode: null,
+              archivedAt: null,
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            })),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("existing-bot-thread");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          threadId,
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId,
+              now,
+              botId,
+              toolOverrides: { skills: { Lint: true } },
+            }),
+          ],
+        });
+        const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        const first = yield* open;
+        yield* first.resumeThread({ providerThread, threadId, modelSelection, runtimePolicy });
+        const initial = (yield* mcpSessions.read(threadId))?.tools;
+        assert.deepEqual(initial?.disabledSkills, ["review"]);
+        assert.deepEqual(initial?.servers, []);
+        yield* Ref.set(overrides, { mcpServers: { tracker: true }, skills: { lint: false } });
+        const next = yield* open;
+        yield* next.resumeThread({ providerThread, threadId, modelSelection, runtimePolicy });
+        const updated = (yield* mcpSessions.read(threadId))?.tools;
+        assert.deepEqual(updated?.disabledSkills, []);
+        assert.deepEqual(
+          updated?.servers.map((server) => server.name),
+          ["tracker"],
+        );
+        if (shared) {
+          assert.equal((yield* Ref.get(state)).openCount, 1);
+          assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["native-thread"]);
+        } else {
+          assert.equal((yield* Ref.get(state)).openCount, 2);
+        }
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            botLayer,
+            capabilities: {
+              ...CodexProviderCapabilitiesV2,
+              sessions: {
+                ...CodexProviderCapabilitiesV2.sessions,
+                supportsMultipleProviderThreadsPerSession: shared,
+              },
+            },
+            serverSettingsLayer: ServerSettings.layerTest({
+              mcpServers: {
+                tracker: {
+                  enabled: true,
+                  transport: { type: "stdio", command: "tracker-mcp", args: [], env: [] },
+                },
+              },
+            }),
+          }),
+        ),
+      );
+    }),
 );
 
 it.effect("ProviderSessionManagerV2 fails browser access closed for a missing project", () =>

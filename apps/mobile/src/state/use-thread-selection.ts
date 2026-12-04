@@ -70,6 +70,7 @@ function threadDetailToShell(
   return presentThreadShell(environmentId, {
     id: thread.id,
     projectId: thread.projectId,
+    ...(thread.botId === undefined ? {} : { botId: thread.botId }),
     title: thread.title,
     providerInstanceId: thread.providerInstanceId,
     modelSelection: thread.modelSelection,

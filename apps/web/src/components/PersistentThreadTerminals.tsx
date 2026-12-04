@@ -32,6 +32,7 @@ import { resolveTerminalWorktreePath } from "./ChatView.logic";
 export type PersistentTerminalLaunchContext = {
   readonly cwd: string;
   readonly worktreePath: string | null;
+  readonly fallbackOnly?: boolean;
 };
 
 interface TerminalLaunchLocationWithEnv {
@@ -102,13 +103,14 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
     );
   }
   const terminalLaunchLocationsById = new Map<string, TerminalLaunchLocationWithEnv>();
+  const locationOverride = launchContext?.fallbackOnly === true ? null : launchContext;
   for (const session of drawerTerminalSessions) {
     const summary = session.state.summary;
     if (!project || !summary) continue;
     const worktreePathForLaunch =
-      launchContext !== null ? launchContext.worktreePath : summary.worktreePath;
+      locationOverride !== null ? locationOverride.worktreePath : summary.worktreePath;
     terminalLaunchLocationsById.set(session.target.terminalId, {
-      cwd: launchContext?.cwd ?? summary.cwd,
+      cwd: locationOverride?.cwd ?? summary.cwd,
       worktreePath: worktreePathForLaunch,
       runtimeEnv: projectScriptRuntimeEnv({
         project: { cwd: project.workspaceRoot },
@@ -295,14 +297,16 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
   const activeSummary =
     knownTerminalSessions?.find((session) => session.target.terminalId === surface.activeTerminalId)
       ?.state.summary ?? null;
+  const locationOverride = launchContext?.fallbackOnly === true ? null : launchContext;
   const worktreePath = resolveTerminalWorktreePath({
-    launchContext,
+    launchContext: locationOverride ?? (activeSummary === null ? launchContext : null),
     summary: activeSummary,
     threadWorktreePath,
   });
   const cwd =
-    launchContext?.cwd ??
+    locationOverride?.cwd ??
     activeSummary?.cwd ??
+    launchContext?.cwd ??
     (project ? projectScriptCwd({ project: { cwd: project.workspaceRoot }, worktreePath }) : null);
   const runtimeEnv = project
     ? projectScriptRuntimeEnv({ project: { cwd: project.workspaceRoot }, worktreePath })
@@ -316,14 +320,15 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
     terminalLabelsById.set(terminalId, resolveTerminalSessionLabel(terminalId, summary, messages));
     if (!project) continue;
     const terminalWorktreePath = resolveTerminalWorktreePath({
-      launchContext,
+      launchContext: locationOverride ?? (summary === null ? launchContext : null),
       summary,
       threadWorktreePath,
     });
     terminalLaunchLocationsById.set(terminalId, {
       cwd:
-        launchContext?.cwd ??
+        locationOverride?.cwd ??
         summary?.cwd ??
+        launchContext?.cwd ??
         projectScriptCwd({
           project: { cwd: project.workspaceRoot },
           worktreePath: terminalWorktreePath,

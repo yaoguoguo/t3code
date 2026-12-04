@@ -3,9 +3,19 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   createThreadNotificationGate,
   isSnoozedForNotification,
+  shouldNotifyForBot,
   RELEASED_COMPLETION_GRACE_MS,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
+
+it("filters Bot alerts by category without changing the defaults", () => {
+  const prefs = { muted: false, onNeedsPermission: false, onCompleted: true, onFailed: false };
+  for (const kind of ["input", "completion", "failed"] as const) {
+    expect(shouldNotifyForBot(kind, undefined)).toBe(true);
+    expect(shouldNotifyForBot(kind, { ...prefs, muted: true })).toBe(false);
+    expect(shouldNotifyForBot(kind, prefs)).toBe(kind === "completion");
+  }
+});
 
 const working: ThreadNotificationObservation = {
   attention: null,

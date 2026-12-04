@@ -1,8 +1,8 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId } from "@t3tools/contracts";
+import { BotId, DEFAULT_BOT_NOTIFICATIONS, EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   sound: vi.fn(),
   unlock: vi.fn(),
   badge: vi.fn(),
+  botsLive: vi.fn(),
   settingsListeners: new Set<() => void>(),
 }));
 vi.mock(import("./ui/toast"), async (original) => {
@@ -67,6 +68,13 @@ vi.mock(import("../state/threads"), async (original) => {
     },
   };
 });
+vi.mock(import("../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: { ...actual.serverEnvironment, botsLive: state.botsLive },
+  };
+});
 vi.mock(import("../hooks/useSettings"), async (original) => ({
   ...(await original()),
   subscribeClientSettings: ((listener: () => void) => {
@@ -92,6 +100,13 @@ const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
+const testBotId = BotId.make("bot");
+const botsAtom = Atom.make(
+  AsyncResult.success({
+    type: "snapshot",
+    bots: [{ id: testBotId, notifications: { ...DEFAULT_BOT_NOTIFICATIONS, muted: true } }],
+  }),
+);
 state.shells = { set: (id, value) => registry.set(shellAtom(id), value) };
 
 class TestNotification extends EventTarget {
@@ -113,6 +128,7 @@ class TestNotification extends EventTarget {
 const thread = {
   id: "thread",
   title: "Test thread",
+  botId: null as BotId | null,
   archivedAt: null as string | null,
   hasPendingApprovals: false,
   hasPendingUserInput: false,
@@ -129,6 +145,7 @@ function toV2ThreadShell(input: typeof thread) {
   const latestTurn = input.latestTurn;
   return {
     id: input.id,
+    botId: input.botId,
     projectId: "project",
     title: input.title,
     providerInstanceId: "codex",
@@ -193,6 +210,7 @@ function shell(overrides: Partial<typeof thread> = {}, ...others: Partial<typeof
 // starting the service.
 function setup() {
   vi.clearAllMocks();
+  state.botsLive.mockReturnValue(botsAtom);
   const stack = new AsyncDisposableStack();
   registry = AtomRegistry.make();
   const testRegistry = registry;
@@ -240,6 +258,34 @@ function setup() {
     [Symbol.asyncDispose]: () => stack.disposeAsync(),
   };
 }
+
+it("suppresses every alert for a muted Bot without subscribing for other threads", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  state.inApp = true;
+  app.start();
+  expect(state.botsLive).not.toHaveBeenCalled();
+  state.shells.set("one", shell({ botId: testBotId }));
+  state.shells.set("one", shell({ botId: testBotId, hasPendingApprovals: true }));
+  expect(state.botsLive).toHaveBeenCalledWith({ environmentId: "one", input: {} });
+  expect(TestNotification.sent).toHaveLength(0);
+  expect(state.sound).not.toHaveBeenCalled();
+  focused = true;
+  state.shells.set(
+    "one",
+    shell({ botId: testBotId, hasPendingApprovals: true, pendingRequestId: "request-2" }),
+  );
+  expect(state.toast).not.toHaveBeenCalled();
+  expect(state.sound).not.toHaveBeenCalled();
+  focused = false;
+  state.shells.set("two", shell({ hasPendingApprovals: true }));
+  expect(TestNotification.sent).toHaveLength(1);
+  expect(state.sound).toHaveBeenCalledOnce();
+  focused = true;
+  state.shells.set("two", shell({ hasPendingApprovals: true, pendingRequestId: "request-2" }));
+  expect(state.toast).toHaveBeenCalledOnce();
+  expect(state.botsLive).not.toHaveBeenCalledWith({ environmentId: "two", input: {} });
+});
 
 it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
   "badges %s and clears when notifications are disabled",

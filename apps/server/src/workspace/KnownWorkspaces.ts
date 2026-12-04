@@ -9,6 +9,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { isBotRevisionPath, isSafeBotDirectoryId } from "../bots/BotFiles.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -23,7 +24,7 @@ export class UnknownWorkspaceError extends Schema.TaggedError<UnknownWorkspaceEr
   },
 ) {
   override get message(): string {
-    return `'${this.cwd}' is not a registered project, a tracked folder, a managed worktree, or a thread's worktree.`;
+    return `'${this.cwd}' is not a registered project, a tracked folder, a managed worktree, a thread's worktree, or a Bot Home.`;
   }
 }
 
@@ -68,8 +69,34 @@ export const make = Effect.gen(function* () {
     );
   };
 
+  const containsBotHome = Effect.fn("KnownWorkspaces.containsBotHome")(function* (
+    root: string,
+    realPath: string,
+  ) {
+    const [id] = path.relative(root, realPath).split(path.sep);
+    if (id === undefined || !isSafeBotDirectoryId(id) || isBotRevisionPath(path, root, realPath))
+      return false;
+    const [bot] = yield* sql<{ readonly id: string }>`SELECT id FROM bots WHERE id = ${id}`.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.orElseSucceed(() => []),
+    );
+    if (bot === undefined) return false;
+    const home = path.join(root, id);
+    // Match BotFiles' directory policy and never authorize a symlinked home.
+    for (const directory of [config.botsDir, home]) {
+      const info = yield* fileSystem.lstat(directory).pipe(Effect.orElseSucceed(() => null));
+      if (info?.type !== "Directory") return false;
+    }
+    if ((yield* resolveRoot(home)) !== home) return false;
+    return yield* fileSystem.exists(realPath).pipe(Effect.orElseSucceed(() => false));
+  });
+
   const contains: KnownWorkspaces["Service"]["contains"] = Effect.fn("KnownWorkspaces.contains")(
     function* (realPath) {
+      const botsRoot = yield* resolveRoot(config.botsDir);
+      if (botsRoot !== null && isWithinRoot(path, realPath, botsRoot)) {
+        return yield* containsBotHome(botsRoot, realPath);
+      }
       const within = (root: string | null) => root !== null && isWithinRoot(path, realPath, root);
       const worktreeSettings = yield* settings.getSettings.pipe(
         Effect.orElseSucceed(() => ({ worktreesDirectory: "", previousWorktreesDirectories: [] })),
@@ -144,9 +171,22 @@ export const make = Effect.gen(function* () {
     "KnownWorkspaces.assertContains",
   )(function* (cwd) {
     // `..` collapses on the path as named before symlinks resolve, as the write does.
+    const named = path.resolve(cwd);
     const realCwd = yield* fileSystem
-      .realPath(path.resolve(cwd))
+      .realPath(named)
       .pipe(Effect.mapError((cause) => new UnknownWorkspaceError({ cwd, cause })));
+    const configuredBotsRoot = path.resolve(config.botsDir);
+    const realBotsRoot = yield* resolveRoot(config.botsDir);
+    const namedBotsRoot = isWithinRoot(path, named, configuredBotsRoot)
+      ? configuredBotsRoot
+      : realBotsRoot !== null && isWithinRoot(path, named, realBotsRoot)
+        ? realBotsRoot
+        : null;
+    if (namedBotsRoot !== null) {
+      const relative = path.relative(namedBotsRoot, named);
+      if (realBotsRoot === null || path.join(realBotsRoot, relative) !== realCwd)
+        return yield* new UnknownWorkspaceError({ cwd });
+    }
     if (!(yield* contains(realCwd))) return yield* new UnknownWorkspaceError({ cwd });
   });
 
