@@ -3482,6 +3482,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             scopedProjectRef={botCreateProjectRef}
             revealActiveRow={revealActiveRow}
             conversationActions={{
+              onActivate: navigateToThread,
               renamingKey: renamingThreadKey,
               renamingTitle,
               onTitleChange: setRenamingTitle,
@@ -3491,7 +3492,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             }}
           />
           {!isSearchingThreads && sidebarBotGroups.length > 0 ? (
-            <div className="mb-1 flex items-center gap-2 px-2 text-xs font-medium text-sidebar-muted-foreground">
+            <div className="mx-0.5 mt-2 flex h-8 items-center gap-2 px-2 text-xs font-medium text-sidebar-muted-foreground">
               <span>
                 <T>Threads</T>
               </span>

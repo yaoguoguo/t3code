@@ -1,6 +1,8 @@
 import type {
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
+  OrchestrationV2ThreadSubtask,
+  NodeId,
 } from "@t3tools/contracts";
 import type {
   ActiveThreadListEntry,
@@ -114,7 +116,12 @@ export function withCreationProvenance(
     case "thread.merge_back":
       return { ...command, ...provenance };
     case "delegated_task.request": {
-      const { botId: _botId, toolOverrides: _toolOverrides, ...rest } = command;
+      const {
+        botId: _botId,
+        toolOverrides: _toolOverrides,
+        targetProjectId: _targetProjectId,
+        ...rest
+      } = command;
       return { ...rest, ...provenance };
     }
     default:
@@ -498,6 +505,10 @@ export interface ThreadManagementServiceShape {
   readonly getThreadShell: Orchestrator.OrchestratorV2["Service"]["getThreadShell"];
   readonly listAppOwnedChildThreadIds: Orchestrator.OrchestratorV2["Service"]["listAppOwnedChildThreadIds"];
   readonly getThreadLinkMetadata: Orchestrator.OrchestratorV2["Service"]["getThreadLinkMetadata"];
+  readonly getThreadSubtasks: (
+    threadId: ThreadId,
+    taskId?: NodeId,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2ThreadSubtask>, Orchestrator.OrchestratorV2Error>;
   readonly getThreadTitles: Orchestrator.OrchestratorV2["Service"]["getThreadTitles"];
   /** Omit `projectId` to list every project's threads. Side chats are never listed. */
   readonly listProjectThreads: (input: {
@@ -828,7 +839,7 @@ const make = Effect.gen(function* () {
         return orchestrator.getThreadRecords(command.parentThreadId, []).pipe(
           Effect.flatMap((parent) =>
             assertProviderInstanceEnabled({
-              projectId: parent.thread.projectId,
+              projectId: command.targetProjectId ?? parent.thread.projectId,
               commandId: command.commandId,
               instanceId: command.modelSelection.instanceId,
             }),
@@ -2044,6 +2055,30 @@ const make = Effect.gen(function* () {
     ),
     getThreadTitles: orchestrator.getThreadTitles,
     getThreadLinkMetadata: orchestrator.getThreadLinkMetadata,
+    getThreadSubtasks: Effect.fn("ThreadManagementService.getThreadSubtasks")(
+      function* (threadId, taskId) {
+        const { subagents } = yield* orchestrator.getThreadRecords(
+          threadId,
+          ["subagents"],
+          taskId === undefined ? undefined : { subagentIds: [taskId] },
+        );
+        return subagents.toReversed().map((task) => ({
+          id: task.id,
+          title: (
+            task.title?.trim() ||
+            task.remoteChild?.title ||
+            task.prompt.trim().split("\n", 1)[0] ||
+            ""
+          ).slice(0, 240),
+          status: task.status,
+          childThreadId: task.childThreadId,
+          ...(task.remoteChild && { remoteChild: task.remoteChild }),
+          ...(taskId !== undefined && {
+            detail: [task.prompt, task.result || task.progress].filter(Boolean).join("\n\n"),
+          }),
+        }));
+      },
+    ),
     listProjectThreads,
     sendToThread,
     postBotNotification: Effect.fn("ThreadManagementService.postBotNotification")(

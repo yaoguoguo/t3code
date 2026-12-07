@@ -68,6 +68,7 @@ import {
   Fragment,
   useRef,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -129,6 +130,12 @@ import {
 } from "../ThreadStatusIndicators";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { useThreadShell } from "../../state/entities";
+import {
+  SidebarSubtasks,
+  SidebarSubtaskSummary,
+  SidebarSubtaskToggle,
+  useSidebarSubtasks,
+} from "./SidebarSubtasks";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
@@ -789,6 +796,26 @@ function BotThreadMarker() {
   );
 }
 
+function ThreadRowListItem({
+  surfaceClassName,
+  taskTree,
+  children,
+  ...props
+}: ComponentProps<"li"> & { surfaceClassName: string | undefined; taskTree: ReactNode }) {
+  return (
+    <li {...props}>
+      {surfaceClassName ? (
+        <div className={surfaceClassName}>
+          {children}
+          {taskTree}
+        </div>
+      ) : (
+        children
+      )}
+    </li>
+  );
+}
+
 export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowProps) {
   const gt = useGT();
   const messages = useMessages();
@@ -817,6 +844,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   } = props;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
+  const summary = props.preview ? undefined : thread.source?.subtaskSummary;
+  const tasks = useSidebarSubtasks(threadRef, isRenaming ? undefined : summary);
+  const inTaskFolder = variant === "folder" || variant === "folder-multiline";
+  const taskToggle = tasks ? (
+    <SidebarSubtaskToggle tasks={tasks} className={inTaskFolder ? "absolute start-2" : ""} />
+  ) : null;
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const canTriageThread = !useEnvironmentScopeDenied(
     thread.environmentId,
@@ -1063,7 +1096,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ) {
       return;
     }
-    if ((event.target as HTMLElement).closest("button, a, input")) return;
+    if ((event.target as HTMLElement).closest("button:not([data-sidebar-row]), a, input")) return;
     event.preventDefault();
     onStartRename(threadRef, thread.title);
   };
@@ -1148,10 +1181,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
 
   const rowSurfaceClassName = cn(
-    "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-    variantAction === "unsettle" &&
-      !props.isActive &&
-      "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*)]:text-secondary-label",
+    "relative w-full overflow-hidden rounded-md",
     props.isActive
       ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
       : isSelected || props.sweepAction !== null
@@ -1169,6 +1199,34 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     props.sortable?.isDragging &&
       "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active text-sidebar-foreground opacity-100 shadow-lg",
   );
+  const rowHeaderClassName = cn(
+    "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+    summary
+      ? "has-[[data-sidebar-row]:focus-visible]:ring-2 has-[[data-sidebar-row]:focus-visible]:ring-inset has-[[data-sidebar-row]:focus-visible]:ring-ring"
+      : rowSurfaceClassName,
+    variantAction === "unsettle" &&
+      !props.isActive &&
+      "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*)]:text-secondary-label",
+  );
+  const taskTree = tasks ? (
+    <>
+      {tasks.expanded && (variant === "folder" || variant === "slim") ? (
+        <div
+          className={cn(
+            "flex min-h-4 items-center gap-1.5 pe-2.5 pb-1.5 text-xs text-secondary-label",
+            inTaskFolder ? "ps-9" : "ps-2.5",
+          )}
+        >
+          <SidebarSubtaskSummary tasks={tasks} />
+        </div>
+      ) : null}
+      <SidebarSubtasks
+        tasks={tasks}
+        onNavigate={onThreadActivate}
+        className={inTaskFolder ? "ps-10.5" : "ps-4"}
+      />
+    </>
+  ) : null;
   const sortable = props.sortable;
   const sortableRootProps = sortable
     ? {
@@ -1207,6 +1265,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
+  const rowNavigationProps = {
+    "data-sidebar-row": threadKey,
+    "data-sidebar-parent": props.navigationParent,
+    "aria-label":
+      thread.botId == null ? accessibility.label : gt`Bot chat: ${{ label: accessibility.label }}`,
+    "aria-current": accessibility.current,
+    "aria-busy": isRegeneratingTitle || undefined,
+    onKeyDown: handleKeyDown,
+  };
+  // A subtask row's title is its navigation control; the chevron and row actions are siblings.
+  const headerNavigationProps = tasks
+    ? {}
+    : { ...rowNavigationProps, role: summary ? undefined : "button", tabIndex: 0 };
 
   // A spacer on the title's line takes the free space, so the title keeps its natural width.
   const titleStretches =
@@ -1222,6 +1293,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     (["top", "middle", "bottom"] as const).some((line) =>
       props.layout[line].some((token) => token.id === "title" && token.form === "wrap"),
     );
+  const TitleElement = tasks ? "button" : "span";
   const title = isRenaming ? (
     <ThreadRenameInput
       title={renamingTitle}
@@ -1232,10 +1304,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       className={variant === "card" ? undefined : "-mx-1"}
     />
   ) : (
-    <span
+    <TitleElement
+      {...(tasks ? { ...rowNavigationProps, type: "button" as const } : {})}
       ref={isRegeneratingTitle ? observeVisibleAnimation : undefined}
       className={cn(
         "min-w-0 text-start text-sm transition-opacity motion-reduce:transition-none",
+        tasks && "cursor-pointer outline-none",
         sidebarRowItemFlexClassName({ id: "title", form: null, key: "title" }, titleStretches),
         shouldRecede ? "font-normal" : "font-medium",
         isRegeneratingTitle
@@ -1244,7 +1318,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ? cn(
                 titleWraps ? "line-clamp-2 break-words whitespace-normal" : "truncate",
                 shouldRecede
-                  ? "text-foreground/75 group-hover/sidebar-row:text-foreground group-focus-visible/sidebar-row:text-foreground"
+                  ? "text-foreground/75 group-hover/sidebar-row:text-foreground group-focus-within/sidebar-row:text-foreground"
                   : status === "failed" && !isUnread && !isWoke
                     ? "text-foreground/95"
                     : "text-foreground",
@@ -1266,7 +1340,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       {isRegeneratingTitle ? (
         <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
       ) : null}
-    </span>
+    </TitleElement>
   );
 
   const prBadgeShape = useSharedThreadPullRequestBadge(
@@ -1480,7 +1554,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     },
   )}`;
   const subagentsBadge =
-    runningSubagents > 0 ? (
+    runningSubagents > 0 && !summary ? (
       <SharedTooltipTrigger
         render={
           <span
@@ -1619,6 +1693,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "title":
         return (
           <>
+            {taskToggle}
             {thread.botId != null ? <BotThreadMarker /> : null}
             {title}
             {isRegeneratingTitle ? (
@@ -1700,42 +1775,63 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const topTokens = tokensFor("top").filter((token) => token !== slotTime);
   // The pin sits after a leading project icon, where it sat before the line could be arranged.
   const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
-  const metaLine = bottomFolds ? null : (
-    <div
-      className={cn(
-        // A kept line holds its height with nothing on it.
-        "mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-secondary-label text-xs",
-        // Clipped across only: the line can be shorter than the badge's reach below the icon.
-        LINE_BADGE_ROOM_CLASS_NAME,
-        titleLine === "bottom" &&
-          !inFolderVariant &&
-          (titleWraps ? (titleGrows ? "min-h-5 items-start" : "h-10 items-start") : "h-5"),
-      )}
-    >
-      {renderLine("bottom", tokensFor("bottom"))}
-    </div>
-  );
+  const hasTaskMeta = tasks !== null && (variant === "folder-multiline" || variant === "card");
+  const separateTaskMeta = hasTaskMeta && variant === "card" && titleLine === "bottom";
+  const metaLine =
+    bottomFolds && !hasTaskMeta ? null : (
+      <div
+        className={cn(
+          // A kept line holds its height with nothing on it.
+          "mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-secondary-label text-xs",
+          // Clipped across only: the line can be shorter than the badge's reach below the icon.
+          LINE_BADGE_ROOM_CLASS_NAME,
+          titleLine === "bottom" &&
+            !inFolderVariant &&
+            (titleWraps ? (titleGrows ? "min-h-5 items-start" : "h-10 items-start") : "h-5"),
+        )}
+      >
+        {hasTaskMeta && !separateTaskMeta ? (
+          <>
+            <SidebarSubtaskSummary tasks={tasks} />
+            <span className="flex-1" />
+            {renderLine(
+              "bottom",
+              tokensFor("bottom").filter(
+                (token) =>
+                  token.id !== "spacer" && (!inFolderVariant || token.id !== "environment"),
+              ),
+            )}
+          </>
+        ) : (
+          renderLine("bottom", tokensFor("bottom"))
+        )}
+      </div>
+    );
   const titleLineItems = renderLine("middle", tokensFor("middle"));
   // Matches the rendered height so content-visibility reserves the right space before a row paints.
   // A growing title is hinted at one line: a card that has not painted yet can be one line short.
   // Summed in px at the 16px default, then set in rem so the card grows with the interface font
   // size like its contents do.
-  const cardHeight = `${sidebarCardHeightRem({
-    middleFolds,
-    bottomFolds,
-    titleLine,
-    reservesWrappedTitle: titleWraps && !titleGrows,
-  })}rem`;
+  const cardHeight = `${
+    sidebarCardHeightRem({
+      middleFolds,
+      bottomFolds: metaLine === null,
+      titleLine,
+      reservesWrappedTitle: titleWraps && !titleGrows,
+    }) + (separateTaskMeta ? 1.125 : 0)
+  }rem`;
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
 
   if (variant !== "card") {
     const multiline = variant === "folder-multiline";
     const inFolder = variant === "folder" || multiline;
     return (
-      <li
+      <ThreadRowListItem
         data-thread-item={threadKey}
         {...sortableRootProps}
         {...(fileDropHandlers ?? {})}
+        surfaceClassName={summary ? rowSurfaceClassName : undefined}
+        taskTree={taskTree}
         className={cn(
           "list-none [content-visibility:auto] [contain-intrinsic-size:auto_--spacing(9)]",
           metaLine !== null && multiline && "[contain-intrinsic-size:auto_--spacing(13.5)]",
@@ -1748,20 +1844,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           render={
             <div
               ref={rowRef}
-              role="button"
-              tabIndex={0}
-              data-sidebar-row={threadKey}
-              data-sidebar-parent={props.navigationParent}
-              aria-label={
-                thread.botId == null
-                  ? accessibility.label
-                  : gt`Bot chat: ${{ label: accessibility.label }}`
-              }
-              aria-current={accessibility.current}
+              {...headerNavigationProps}
               data-testid={inFolder ? "sidebar-row-folder" : "sidebar-row-slim"}
-              aria-busy={isRegeneratingTitle || undefined}
               className={cn(
-                rowSurfaceClassName,
+                rowHeaderClassName,
                 multiline
                   ? "flex flex-col justify-center px-2.5 py-1.5"
                   : "flex h-9 items-center gap-2.5 px-2.5",
@@ -1773,7 +1859,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               onPointerLeave={intentPrefetch.onPointerLeave}
               onPointerDown={intentPrefetch.onPointerDown}
               onDoubleClick={handleDoubleClick}
-              onKeyDown={handleKeyDown}
               onContextMenu={handleContextMenu}
             />
           }
@@ -1794,6 +1879,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             )}
             {draftIndicator}
+            {taskToggle}
             {thread.botId != null ? <BotThreadMarker /> : null}
             {title}
             {multiline ? titleLineItems : null}
@@ -1972,15 +2058,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </div>
           {multiline ? metaLine : null}
         </ThreadHoverCardTrigger>
-      </li>
+      </ThreadRowListItem>
     );
   }
 
   return (
-    <li
+    <ThreadRowListItem
       data-thread-item={threadKey}
       {...sortableRootProps}
       {...(fileDropHandlers ?? {})}
+      surfaceClassName={summary ? rowSurfaceClassName : undefined}
+      taskTree={taskTree}
       // The hints are the rendered heights inside py-0.5. Revealing the open thread measures rows
       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
       className={cn(
@@ -1995,25 +2083,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         render={
           <div
             ref={rowRef}
-            role="button"
-            tabIndex={0}
-            data-sidebar-row={threadKey}
-            data-sidebar-parent={props.navigationParent}
-            aria-label={
-              thread.botId == null
-                ? accessibility.label
-                : gt`Bot chat: ${{ label: accessibility.label }}`
-            }
-            aria-current={accessibility.current}
+            {...headerNavigationProps}
             data-testid="sidebar-row-card"
-            aria-busy={isRegeneratingTitle || undefined}
-            className={rowSurfaceClassName}
+            className={rowHeaderClassName}
             onClick={handleClick}
             onPointerEnter={intentPrefetch.onPointerEnter}
             onPointerLeave={intentPrefetch.onPointerLeave}
             onPointerDown={intentPrefetch.onPointerDown}
             onDoubleClick={handleDoubleClick}
-            onKeyDown={handleKeyDown}
             onContextMenu={handleContextMenu}
           />
         }
@@ -2158,9 +2235,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             </div>
           )}
           {metaLine}
+          {separateTaskMeta ? (
+            <div className="mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 text-xs text-secondary-label">
+              <SidebarSubtaskSummary tasks={tasks} />
+            </div>
+          ) : null}
         </div>
       </ThreadHoverCardTrigger>
-    </li>
+    </ThreadRowListItem>
   );
 });
 

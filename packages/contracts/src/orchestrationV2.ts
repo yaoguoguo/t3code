@@ -2523,6 +2523,13 @@ export const OrchestrationV2LatestVisibleMessageSummary = Schema.Struct({
 export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
+export const OrchestrationV2SubtaskAttention = Schema.Array(
+  Schema.Struct({
+    id: NodeId,
+    kind: Schema.Literals(["approval", "input"]),
+  }),
+);
+
 export const OrchestrationV2ThreadShell = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -2576,6 +2583,13 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** Excludes wakes and agent messages that advance latestUserMessageAt through the user role. */
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   hasActionableProposedPlan: Schema.Boolean,
+  subtaskSummary: Schema.optionalKey(
+    Schema.Struct({
+      count: NonNegativeInt,
+      revision: Schema.String,
+      attention: Schema.optionalKey(OrchestrationV2SubtaskAttention),
+    }),
+  ),
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestrationV2PendingBackgroundTask)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -3944,6 +3958,7 @@ export const OrchestrationV2Command = Schema.Union([
     parentThreadId: ThreadId,
     parentRunId: RunId,
     parentNodeId: NodeId,
+    targetProjectId: Schema.optional(ProjectId),
     botId: Schema.optional(BotId),
     toolOverrides: Schema.optional(ThreadToolOverrides),
     task: TrimmedNonEmptyString,
@@ -4310,6 +4325,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   searchThreadStream: "orchestration.searchThreadStream",
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getThreadFamily: "orchestration.getThreadFamily",
+  getThreadSubtasks: "orchestration.getThreadSubtasks",
   getThreadTitles: "orchestration.getThreadTitles",
   getThreadLinkMetadata: "orchestration.getThreadLinkMetadata",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
@@ -4445,6 +4461,16 @@ export const OrchestrationV2GetThreadFamilyInput = Schema.Struct({
   threadId: ThreadId,
 });
 export type OrchestrationV2GetThreadFamilyInput = typeof OrchestrationV2GetThreadFamilyInput.Type;
+
+export const OrchestrationV2ThreadSubtask = Schema.Struct({
+  id: NodeId,
+  title: Schema.String,
+  status: OrchestrationV2Subagent.fields.status,
+  childThreadId: Schema.NullOr(ThreadId),
+  remoteChild: Schema.optionalKey(OrchestrationV2RemoteTaskChild),
+  detail: Schema.optionalKey(Schema.String),
+});
+export type OrchestrationV2ThreadSubtask = typeof OrchestrationV2ThreadSubtask.Type;
 
 /**
  * The active threads that share the requested thread's `lineage.rootThreadId`: the root, its
@@ -4992,6 +5018,14 @@ export const OrchestrationV2RpcSchemas = {
   getArchivedShellSnapshot: {
     input: Schema.Struct({}),
     output: OrchestrationV2ArchivedShellSnapshot,
+  },
+  getThreadSubtasks: {
+    input: Schema.Struct({
+      threadId: ThreadId,
+      taskId: Schema.optionalKey(NodeId),
+      revision: Schema.optionalKey(Schema.String),
+    }),
+    output: Schema.Array(OrchestrationV2ThreadSubtask),
   },
   getThreadFamily: {
     input: OrchestrationV2GetThreadFamilyInput,

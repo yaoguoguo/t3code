@@ -98,6 +98,7 @@ import {
   ThreadId,
   TurnItemId,
   NodeId,
+  OrchestrationV2SubtaskAttention,
   ProjectId,
   ProviderInstanceId,
 } from "@t3tools/contracts";
@@ -1363,6 +1364,9 @@ type ShellThreadRow = {
   readonly latest_user_authored_message_at: string | null;
   readonly bot_title_message_json: string | null;
   readonly has_actionable_proposed_plan: number;
+  readonly subtask_count: number;
+  readonly subtask_revision: string | null;
+  readonly subtask_attention: string | null;
 };
 const isProviderRequestKind = Schema.is(ProviderRequestKind);
 
@@ -1525,6 +1529,9 @@ const decodePullRequestThread = Schema.decodeUnknownEffect(
 
 const forkRunIdsJson = Schema.fromJsonString(Schema.Array(RunId));
 const decodeForkRunIds = Schema.decodeUnknownEffect(forkRunIdsJson);
+const decodeSubtaskAttention = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OrchestrationV2SubtaskAttention),
+);
 const encodeForkRunIds = Schema.encodeEffect(forkRunIdsJson);
 
 const decodeThreadPayload = Schema.decodeUnknownEffect(
@@ -1975,6 +1982,18 @@ export function threadShellFromProjection(
     runs.filter(isActivityRunForShell).toSorted((left, right) => right.ordinal - left.ordinal)[0] ??
     null;
   const liveRunIds = new Set(runs.filter(isActivityRunForShell).map((run) => run.id));
+  const subtaskAttention = new Map<NodeId, "input" | "approval">();
+  for (const request of projection.runtimeRequests) {
+    if (request.status !== "pending" || request.kind === "auth_refresh") continue;
+    const owner = projection.nodes.find((node) => node.id === request.nodeId)?.parentNodeId;
+    if (
+      owner &&
+      projection.subagents.some((task) => task.id === owner) &&
+      subtaskAttention.get(owner) !== "approval"
+    ) {
+      subtaskAttention.set(owner, request.kind === "user_input" ? "input" : "approval");
+    }
+  }
   let pendingRuntimeRequest = pendingRuntimeRequestSummary(
     projection.runtimeRequests
       .filter((request) => request.status === "pending")
@@ -2110,6 +2129,23 @@ export function threadShellFromProjection(
       (plan) => plan.kind === "proposed_plan" && plan.status === "active",
     ),
     pendingBackgroundTasks: [...pendingBackgroundTasks],
+    ...(projection.subagents.length > 0 && {
+      subtaskSummary: {
+        count: projection.subagents.length,
+        ...(subtaskAttention.size > 0 && {
+          attention: Array.from(subtaskAttention, ([id, kind]) => ({ id, kind })).sort((a, b) =>
+            a.id.localeCompare(b.id),
+          ),
+        }),
+        revision: DateTime.formatIso(
+          projection.subagents.reduce(
+            (latest, agent) =>
+              DateTime.isGreaterThan(agent.updatedAt, latest) ? agent.updatedAt : latest,
+            projection.subagents[0]!.updatedAt,
+          ),
+        ),
+      },
+    }),
     providerInstanceHistory: providerInstanceHistoryForShell({
       threadId: projection.thread.id,
       providerThreads: projection.providerThreads,
@@ -2247,6 +2283,7 @@ type ShellThreadState = {
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly botTitleMessage: OrchestrationV2ThreadShell["latestVisibleMessage"];
+  readonly subtaskSummary: OrchestrationV2ThreadShell["subtaskSummary"];
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
@@ -2431,6 +2468,7 @@ function shellFromState(input: {
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
+    ...(input.state.subtaskSummary && { subtaskSummary: input.state.subtaskSummary }),
     providerInstanceHistory: input.state.providerInstanceHistory,
     goal: input.state.goal,
     itemCount: input.state.itemCount,
@@ -8871,9 +8909,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         worktreePath,
         threadIds,
         listedOnly = false,
+        includeSubtaskSummary = true,
         includeDeleted = false,
       }: ShellSnapshotOptions & {
         readonly listedOnly?: boolean;
+        readonly includeSubtaskSummary?: boolean;
         // A retained fork still shows the history of a deleted source run.
         readonly includeDeleted?: boolean;
       } = {},
@@ -9061,7 +9101,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE plan.thread_id = t.thread_id
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
-              ) AS has_actionable_proposed_plan
+              ) AS has_actionable_proposed_plan,
+              ${includeSubtaskSummary ? sql`(SELECT COUNT(*) FROM orchestration_v2_projection_subagents a WHERE a.thread_id = t.thread_id)` : sql`0`} AS subtask_count,
+              ${includeSubtaskSummary ? sql`(SELECT MAX(a.updated_at) FROM orchestration_v2_projection_subagents a WHERE a.thread_id = t.thread_id)` : sql`NULL`} AS subtask_revision,
+              ${
+                includeSubtaskSummary
+                  ? sql`(
+                SELECT json_group_array(json_object('id', id, 'kind', kind)) FROM (
+                  SELECT a.subagent_id AS id, CASE WHEN MIN(req.kind = 'user_input') THEN 'input' ELSE 'approval' END AS kind
+                  FROM orchestration_v2_projection_runtime_requests req
+                  JOIN orchestration_v2_projection_nodes node ON node.node_id = req.node_id
+                  JOIN orchestration_v2_projection_subagents a ON a.subagent_id = node.parent_node_id
+                  WHERE req.thread_id = t.thread_id AND a.thread_id = t.thread_id AND req.status = 'pending' AND req.kind <> 'auth_refresh'
+                  GROUP BY a.subagent_id ORDER BY a.subagent_id
+                )
+              )`
+                  : sql`NULL`
+              } AS subtask_attention
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = (
               SELECT r.run_id
@@ -9851,6 +9907,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           botTitleMessage:
             titleMessage !== null && titleExcerpt ? { ...titleMessage, text: titleExcerpt } : null,
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
+          subtaskSummary: row.subtask_revision
+            ? {
+                count: row.subtask_count,
+                revision: row.subtask_revision,
+                ...(row.subtask_attention && row.subtask_attention !== "[]"
+                  ? { attention: yield* decodeSubtaskAttention(row.subtask_attention) }
+                  : {}),
+              }
+            : undefined,
           pendingBackgroundTasks,
           providerInstanceHistory: providerInstanceHistoryForShell({
             threadId: thread.id,
@@ -10047,10 +10112,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const { threadRows, providerThreadRows, pendingTurnItemRows, sequenceRows } =
           yield* sql.withTransaction(
             Effect.gen(function* () {
-              const threadRows = yield* selectShellThreadRows(
-                threadId,
-                threadId === undefined ? { location: "active", listedOnly: true } : {},
-              );
+              const threadRows = yield* selectShellThreadRows(threadId, {
+                ...(threadId === undefined && { location: "active", listedOnly: true }),
+                includeSubtaskSummary: false,
+              });
               const ids = threadRows.map((row) => ThreadId.make(row.thread_id));
               const providerThreadRows =
                 ids.length === 0 ? [] : yield* selectShellProviderThreadRows(ids);

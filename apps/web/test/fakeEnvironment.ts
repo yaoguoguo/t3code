@@ -30,6 +30,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadSubtask,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
@@ -231,6 +232,10 @@ function run(
 }
 
 export interface FakeThread {
+  readonly subtasks?: ReadonlyArray<OrchestrationV2ThreadSubtask>;
+  readonly subtaskAttention?: NonNullable<
+    OrchestrationV2ThreadShell["subtaskSummary"]
+  >["attention"];
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
@@ -343,6 +348,13 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     worktreePath: null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
+    ...(thread.subtasks?.length && {
+      subtaskSummary: {
+        count: thread.subtasks.length,
+        revision: DateTime.formatIso(AT),
+        ...(thread.subtaskAttention && { attention: thread.subtaskAttention }),
+      },
+    }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
     ...(thread.botId === undefined ? {} : { botId: thread.botId }),
     lineage: {
@@ -563,6 +575,15 @@ const handlers: Record<string, (input: never) => unknown> = {
       },
     );
   },
+  [ORCHESTRATION_V2_WS_METHODS.getThreadSubtasks]: (input: {
+    readonly threadId: ThreadId;
+    readonly taskId?: NodeId;
+  }) =>
+    Effect.succeed(
+      threads
+        .find((thread) => thread.id === input.threadId)
+        ?.subtasks?.filter((task) => input.taskId === undefined || task.id === input.taskId) ?? [],
+    ),
   [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input: { readonly threadId: ThreadId }) => {
     const rootOf = (thread: FakeThread) => parentOf(thread) ?? thread.id;
     const requested = threads.find((candidate) => candidate.id === input.threadId);

@@ -2,6 +2,8 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import {
   BotId,
   MessageId,
+  NodeId,
+  type ThreadId,
   WS_METHODS,
   type BotDetail,
   type BotSubscribeEvent,
@@ -19,6 +21,7 @@ import "~/index.css";
 import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   answerRpc,
   dispatchedCommands,
@@ -41,10 +44,31 @@ vi.mock(
   },
 );
 
+const date = "2026-06-01T00:00:00.000Z";
+
+function researchBot(id: BotId, primaryThreadId: ThreadId | null) {
+  return {
+    id,
+    name: "Research",
+    slug: "research",
+    defaultProjectId: PROJECT_ID,
+    modelSelection: null,
+    runtimeMode: null,
+    interactionMode: null,
+    primaryThreadId,
+    createdAt: date,
+    updatedAt: date,
+    archivedAt: null,
+    soulMarkdown: "",
+    memoryMarkdown: "",
+    memoryUpdatedAt: null,
+    memoryRevisions: [],
+  } satisfies BotDetail;
+}
+
 it("renames and regenerates Bot conversations from the sidebar and chat header", async () => {
   await page.viewport(1400, 900);
   const id = BotId.make("bot");
-  const date = "2026-06-01T00:00:00.000Z";
   const feishuThread = {
     ...threadWithHistory("legacy-feishu-title", 0),
     botId: id,
@@ -76,23 +100,7 @@ it("renames and regenerates Bot conversations from the sidebar and chat header",
     ],
     { acceptCommands: true },
   );
-  const bot = {
-    id,
-    name: "Research",
-    slug: "research",
-    defaultProjectId: PROJECT_ID,
-    modelSelection: null,
-    runtimeMode: null,
-    interactionMode: null,
-    primaryThreadId: feishuThread.id,
-    createdAt: date,
-    updatedAt: date,
-    archivedAt: null,
-    soulMarkdown: "",
-    memoryMarkdown: "",
-    memoryUpdatedAt: null,
-    memoryRevisions: [],
-  } satisfies BotDetail;
+  const bot = researchBot(id, feishuThread.id);
   using _live = answerRpc(WS_METHODS.botsSubscribe, () =>
     Stream.concat(
       Stream.succeed({ type: "snapshot", bots: [bot] } satisfies BotSubscribeEvent),
@@ -112,11 +120,31 @@ it("renames and regenerates Bot conversations from the sidebar and chat header",
     exact: true,
   });
   const titledChat = botSection.getByRole("link", { name: "Research", exact: true });
+  const showOlder = botSection.getByRole("button", { name: "Show 2 older", exact: true });
+  await showOlder.click();
   await expect.element(titledChat).toBeVisible();
   await expect.element(feishuChat).toBeVisible();
+  const hideOlder = botSection.getByRole("button", { name: "Hide older", exact: true });
+  expect(hideOlder.element().closest("li")?.parentElement).toBe(
+    feishuChat.element().closest("li")?.parentElement,
+  );
   const chatActions = sidebar.getByRole("button", {
     name: "Conversation actions for Review the Feishu report",
   });
+  const chatTime = feishuChat.getByRole("time", { includeHidden: true });
+  const chatTitle = feishuChat.getByText("Review the Feishu report", { exact: true });
+  await userEvent.hover(botSection.getByRole("link", { name: "Manage bots" }));
+  const idleTitleBounds = chatTitle.element().getBoundingClientRect();
+  await expect.element(chatTime).toHaveStyle({ opacity: "1" });
+  await userEvent.hover(feishuChat);
+  await expect.element(chatTime).toHaveStyle({ opacity: "0" });
+  expect(chatTitle.element().getBoundingClientRect()).toEqual(idleTitleBounds);
+  await userEvent.hover(botSection.getByRole("link", { name: "Manage bots" }));
+  feishuChat.element().focus();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(chatActions).toHaveFocus();
+  await expect.element(chatTime).toHaveStyle({ opacity: "0" });
+  expect(chatTitle.element().getBoundingClientRect()).toEqual(idleTitleBounds);
   const rename = page.getByRole("menuitem", { name: "Rename thread" });
   const regenerate = page.getByRole("menuitem", { name: "Regenerate title" });
   await feishuChat.click({ button: "right" });
@@ -182,4 +210,114 @@ it("renames and regenerates Bot conversations from the sidebar and chat header",
         regenerateTitle: true,
       }),
     );
+
+  await page.viewport(390, 844);
+  await page.getByRole("button", { name: "Toggle main sidebar", exact: true }).click();
+  const mobileBots = page.getByRole("region", { name: "Bots" });
+  const mobileChat = mobileBots.getByRole("link", {
+    name: "Review the Feishu report",
+    exact: true,
+  });
+  await mobileChat.click();
+  await expect.poll(() => router.state.location.pathname).toContain(feishuThread.id);
+  await expect.element(mobileBots).not.toBeInTheDocument();
+});
+
+it("opens native details and finished child threads from a Bot conversation's subtask tree", async () => {
+  appAtomRegistry.reset();
+  await page.viewport(1200, 800);
+  const id = BotId.make("bot");
+  const parent = { ...threadWithHistory("bot-parent", 1), botId: id, title: "Release research" };
+  const child = { ...threadWithHistory("bot-child", 1), providerSubagentOf: parent.id };
+  const approval = NodeId.make("native-approval");
+  using _environment = installFakeEnvironment([
+    {
+      ...parent,
+      subtaskAttention: [{ id: approval, kind: "approval" }],
+      subtasks: [
+        {
+          id: approval,
+          title: "Inspect branch",
+          status: "running",
+          childThreadId: null,
+          detail: "Checking branch rules",
+        },
+        {
+          id: NodeId.make("completed"),
+          title: "Verify release",
+          status: "completed",
+          childThreadId: child.id,
+        },
+      ],
+    },
+    child,
+  ]);
+  const bot = researchBot(id, parent.id);
+  const idleBot = {
+    ...researchBot(BotId.make("idle-bot"), null),
+    name: "Idle bot",
+    slug: "idle-bot",
+  };
+  using _live = answerRpc(WS_METHODS.botsSubscribe, () =>
+    Stream.concat(
+      Stream.succeed({ type: "snapshot", bots: [bot, idleBot] } satisfies BotSubscribeEvent),
+      Stream.never,
+    ),
+  );
+  using _get = answerRpc(WS_METHODS.botsGet, () => Effect.succeed({ bot }));
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, onboardingCompletedAt: date });
+  const router = getRouter(createMemoryHistory({ initialEntries: ["/bots"] }));
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+  const bots = screen.getByRole("region", { name: "Bots" });
+  const botRow = bots.getByRole("button", { name: "Research", exact: true });
+  const chat = bots.getByRole("link", { name: "Release research", exact: true });
+  const toggle = bots.getByRole("button", { name: "2 subtasks", exact: true });
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(chat.element().closest("li")?.parentElement?.id).toBe(
+    botRow.element().getAttribute("aria-controls"),
+  );
+  const startChat = bots.getByRole("button", { name: "Start chat", exact: true });
+  await expect.element(startChat).toBeVisible();
+  expect(startChat.element().closest("li")?.parentElement?.id).toBe(
+    bots
+      .getByRole("button", { name: "Idle bot", exact: true })
+      .element()
+      .getAttribute("aria-controls"),
+  );
+  expect(toggle.element().parentElement?.closest("a, button, [role=button]")).toBeNull();
+  await expect.element(bots.getByText("· 1 Approval")).toBeVisible();
+
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  const native = bots.getByRole("button", { name: "Inspect branch Approval" });
+  const completed = bots.getByRole("button", { name: "Verify release Done" });
+  await expect.element(native).toBeVisible();
+  await expect.element(completed).toBeVisible();
+  const tree = document.getElementById(toggle.element().getAttribute("aria-controls")!);
+  expect(tree?.contains(native.element())).toBe(true);
+  expect(native.element().parentElement?.closest("a, button, [role=button]")).toBeNull();
+  await native.click();
+  await expect.element(page.getByRole("dialog").getByText("Checking branch rules")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(completed).not.toBeInTheDocument();
+  expect(router.state.location.pathname).toBe("/bots");
+
+  await page.viewport(390, 844);
+  await page.getByRole("button", { name: "Toggle main sidebar", exact: true }).click();
+  const mobileBots = page.getByRole("region", { name: "Bots" });
+  const mobileChild = mobileBots.getByRole("button", { name: "Verify release Done" });
+  await mobileBots.getByRole("button", { name: "2 subtasks", exact: true }).click();
+  await mobileChild.click();
+  await expect.poll(() => router.state.location.pathname).toContain(child.id);
+  await expect.element(mobileBots).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Toggle main sidebar", exact: true }).click();
+  const mobileChat = mobileBots.getByRole("link", { name: "Release research", exact: true });
+  await expect.element(mobileChat).toHaveAttribute("aria-current", "true");
+  await expect.element(mobileChild).toBeVisible();
+  const activeCard = mobileChat.element().closest(".bg-sidebar-row-active");
+  expect(activeCard?.contains(mobileChild.element())).toBe(true);
+  expect(mobileChild.element().getBoundingClientRect().right).toBeLessThanOrEqual(390);
 });

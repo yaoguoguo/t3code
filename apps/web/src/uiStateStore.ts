@@ -361,6 +361,8 @@ export function reorderProjects(
 }
 
 interface UiStateStore extends UiState {
+  expandedSubtaskThreads: ReadonlySet<string>;
+  toggleSubtaskThread: (key: string) => void;
   markThreadVisited: (threadId: string, visitedAt: string) => void;
   markThreadUnread: (threadId: string, latestTurnCompletedAt: string | null | undefined) => void;
   setDefaultAdvertisedEndpointKey: (key: string | null) => void;
@@ -376,6 +378,13 @@ interface UiStateStore extends UiState {
 
 export const useUiStateStore = create<UiStateStore>((set) => ({
   ...readPersistedState(),
+  expandedSubtaskThreads: new Set(),
+  toggleSubtaskThread: (key) =>
+    set((state) => {
+      const expandedSubtaskThreads = new Set(state.expandedSubtaskThreads);
+      if (!expandedSubtaskThreads.delete(key)) expandedSubtaskThreads.add(key);
+      return { expandedSubtaskThreads };
+    }),
   markThreadVisited: (threadId, visitedAt) =>
     set((state) => markThreadVisited(state, threadId, visitedAt)),
   markThreadUnread: (threadId, latestTurnCompletedAt) =>

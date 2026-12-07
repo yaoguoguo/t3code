@@ -10,15 +10,7 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import {
-  ChevronDownIcon,
-  ChevronRightIcon,
-  EllipsisIcon,
-  HistoryIcon,
-  MessageSquareIcon,
-  PlusIcon,
-  Settings2Icon,
-} from "lucide-react";
+import { ChevronDownIcon, EllipsisIcon, HistoryIcon, PlusIcon, Settings2Icon } from "lucide-react";
 import { type ComponentProps, useId, useState } from "react";
 
 import { contextMenuSourceOf } from "~/contextMenuSource";
@@ -31,16 +23,32 @@ import { BotAvatar } from "../bots/BotAvatar";
 import { openCreateBotDialog, useBotCreateTargets } from "../bots/CreateBotDialog";
 import { useOpenBotChat } from "../bots/useOpenBotChat";
 import { splitBotSidebarChats, type groupSidebarBots } from "../Sidebar.logic";
-import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useSidebarMobile } from "../ui/sidebar";
+import {
+  SIDEBAR_TREE_BRANCH,
+  SidebarSubtasks,
+  SidebarSubtaskSummary,
+  SidebarSubtaskToggle,
+  useSidebarSubtasks,
+} from "./SidebarSubtasks";
 import { ThreadRenameInput } from "./SidebarThreadRow";
 
 type BotGroup = ReturnType<typeof groupSidebarBots>[number];
 type RevealActiveRow = (node: HTMLElement | null, key: string) => void | (() => void);
+
+const CONVERSATION_BRANCH_CLASS_NAME = cn(SIDEBAR_TREE_BRANCH, "before:h-4.5 before:w-2.5");
+const CONVERSATION_ROW_CLASS_NAME = "flex h-9 min-w-0 items-center gap-2.5 px-2.5 text-sm";
+const REVEAL_ROW_CLASS_NAME = cn(
+  CONVERSATION_ROW_CLASS_NAME,
+  "w-full cursor-pointer rounded-md text-left text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground disabled:cursor-default disabled:opacity-64",
+);
+
 type ConversationActions = {
+  onActivate: (threadRef: ScopedThreadRef) => void;
   renamingKey: string | null;
   renamingTitle: string;
   onTitleChange: (title: string) => void;
@@ -64,6 +72,12 @@ function botThreadKey(thread: EnvironmentThreadShell) {
   return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 }
 
+function botConversationNeedsAttention(thread: EnvironmentThreadShell) {
+  return (
+    thread.hasPendingApprovals || thread.hasPendingUserInput || thread.hasActionableProposedPlan
+  );
+}
+
 function BotConversationTime({ timestamp }: { timestamp: string }) {
   const now = useNowMinute();
   const messages = useMessages();
@@ -73,7 +87,7 @@ function BotConversationTime({ timestamp }: { timestamp: string }) {
     <time
       dateTime={timestamp}
       aria-hidden
-      className="shrink-0 text-2xs font-normal text-sidebar-muted-foreground tabular-nums"
+      className="text-xs tabular-nums text-secondary-label group-focus-within/bot-chat:opacity-0 group-hover/bot-chat:opacity-0 pointer-coarse:opacity-0"
     >
       {relative.suffix === null ? gt({ context: "relative time" })`now` : relative.value}
     </time>
@@ -129,20 +143,17 @@ export function SidebarBotsSection({
   if (hidden || (!hasBots && !canCreateBot)) return null;
   const expanded = !collapsed && groups.length > 0;
   return (
-    <section
-      aria-label={gt`Bots`}
-      className="mt-1 mb-2.5 rounded-xl border border-sidebar-border/80 bg-card/60 p-1.5 shadow-xs/5"
-    >
-      <div className="flex items-center gap-0.5">
+    <section aria-label={gt`Bots`}>
+      <div className="mx-0.5 flex items-center gap-0.5">
         <div className="min-w-0 flex-1">
           {groups.length > 0 ? (
             <CollapsibleSectionHeader
               expanded={expanded}
-              tone="emphasized"
+              tone="muted"
               aria-controls={listId}
               accessory={
                 !expanded ? (
-                  <span className="text-2xs tabular-nums">{groups.length}</span>
+                  <span className="font-normal tabular-nums">{groups.length}</span>
                 ) : undefined
               }
               onClick={toggleCollapsed}
@@ -150,7 +161,7 @@ export function SidebarBotsSection({
               <T>Bots</T>
             </CollapsibleSectionHeader>
           ) : (
-            <div className="flex h-8 items-center px-2 text-xs font-medium text-sidebar-foreground/80">
+            <div className="flex h-8 items-center px-2 text-xs font-medium text-sidebar-muted-foreground">
               <T>Bots</T>
             </div>
           )}
@@ -159,7 +170,7 @@ export function SidebarBotsSection({
           label={gt`Manage bots`}
           render={
             <Button
-              variant="ghost"
+              variant="ghost-muted"
               size="icon-xs"
               aria-label={gt`Manage bots`}
               render={
@@ -180,7 +191,7 @@ export function SidebarBotsSection({
             label={gt`New bot`}
             render={
               <Button
-                variant="ghost"
+                variant="ghost-muted"
                 size="icon-xs"
                 aria-label={gt`New bot`}
                 aria-haspopup="dialog"
@@ -199,7 +210,7 @@ export function SidebarBotsSection({
           </SharedTooltipTrigger>
         ) : null}
       </div>
-      <ul id={listId} hidden={!expanded} className="mt-0.5 space-y-0.5">
+      <ul id={listId} hidden={!expanded} className="space-y-2">
         {groups.map((group) => (
           <SidebarBotRow
             key={group.key}
@@ -281,52 +292,87 @@ function SidebarBotRow({
     Date.parse(`${now}:00.000Z`),
   );
   const rows = older.length === 0 ? recent : [...recent, null, ...(showOlder ? older : [])];
+  const hiddenStatus = !collapsed
+    ? null
+    : threads.some(botConversationNeedsAttention)
+      ? "attention"
+      : threads.some((thread) => threadRuntimeIsActive(thread.runtime))
+        ? "working"
+        : null;
+
+  const hasCount = collapsed;
+  const actionSlotClassName = canStartChat
+    ? "group-hover/bot-row:min-w-18 group-focus-within/bot-row:min-w-18 pointer-coarse:min-w-18"
+    : "group-hover/bot-row:min-w-12 group-focus-within/bot-row:min-w-12 pointer-coarse:min-w-12";
 
   return (
-    <li className="space-y-0.5">
-      <div className="group/bot-row flex min-w-0 items-center gap-0.5 rounded-lg pr-1 hover:bg-sidebar-row-hover">
+    <li>
+      <div className="group/bot-row relative rounded-(--control-radius) hover:bg-sidebar-row-hover">
         <button
           type="button"
           aria-controls={listId}
           aria-expanded={!collapsed}
+          aria-description={
+            hiddenStatus === "attention"
+              ? gt`Needs attention`
+              : hiddenStatus === "working"
+                ? gt`Working`
+                : undefined
+          }
           onClick={toggleCollapsed}
-          className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-left text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          {collapsed ? (
-            <ChevronRightIcon
-              className="size-3 shrink-0 text-sidebar-muted-foreground"
-              aria-hidden
-            />
-          ) : (
-            <ChevronDownIcon
-              className="size-3 shrink-0 text-sidebar-muted-foreground"
-              aria-hidden
-            />
-          )}
-          <BotAvatar icon={bot.icon} />
-          <span className="min-w-0 flex-1 truncate">{bot.name}</span>
+          <BotAvatar icon={bot.icon} size="xs" />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90">
+            {bot.name}
+          </span>
           {bot.archivedAt === null && bot.enabled === false ? (
             <Badge variant="secondary">
               <T>Paused</T>
             </Badge>
           ) : null}
-          {collapsed ? (
-            <span className="shrink-0 rounded-full bg-sidebar-border/60 px-1.5 text-2xs tabular-nums">
-              {threads.length}
-            </span>
-          ) : null}
           {environmentLabel ? (
-            <span className="max-w-16 truncate text-2xs font-normal text-sidebar-muted-foreground">
+            <span className="min-w-0 max-w-16 truncate text-2xs text-sidebar-muted-foreground">
               {environmentLabel}
             </span>
           ) : null}
+          {hiddenStatus ? (
+            <span
+              aria-hidden
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                hiddenStatus === "attention" ? "bg-warning" : "bg-info",
+              )}
+            />
+          ) : null}
+          <span
+            className={cn(
+              "flex min-w-0 shrink-0 justify-end",
+              actionSlotClassName,
+              !hasCount &&
+                "-ms-2.5 group-hover/bot-row:ms-0 group-focus-within/bot-row:ms-0 pointer-coarse:ms-0",
+            )}
+          >
+            {hasCount ? (
+              <span className="text-xs tabular-nums text-sidebar-muted-foreground group-focus-within/bot-row:invisible group-hover/bot-row:invisible pointer-coarse:invisible">
+                {threads.length}
+              </span>
+            ) : null}
+          </span>
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "size-3 shrink-0 text-sidebar-muted-foreground transition-transform",
+              collapsed && "-rotate-90",
+            )}
+          />
         </button>
-        <div className="flex shrink-0 items-center gap-0.5 pointer-fine:opacity-0 group-focus-within/bot-row:opacity-100 group-hover/bot-row:opacity-100">
+        <div className="absolute inset-y-0 end-6 flex items-center opacity-0 group-focus-within/bot-row:opacity-100 group-hover/bot-row:opacity-100 pointer-coarse:opacity-100">
           <SharedTooltipTrigger
             label={gt`View all chats`}
             render={
               <Button
-                variant="ghost"
+                variant="ghost-muted"
                 size="icon-xs"
                 aria-label={gt`View all chats`}
                 render={
@@ -347,7 +393,7 @@ function SidebarBotRow({
             label={configureLabel}
             render={
               <Button
-                variant="ghost"
+                variant="ghost-muted"
                 size="icon-xs"
                 aria-label={configureLabel}
                 render={
@@ -369,7 +415,7 @@ function SidebarBotRow({
               label={newChatLabel}
               render={
                 <Button
-                  variant="ghost"
+                  variant="ghost-muted"
                   size="icon-xs"
                   aria-label={newChatLabel}
                   disabled={busy}
@@ -382,141 +428,176 @@ function SidebarBotRow({
           ) : null}
         </div>
       </div>
-      <ul
-        id={listId}
-        hidden={collapsed}
-        className="ml-4 space-y-px border-l border-sidebar-border/70 pl-2"
-      >
+      <ul id={listId} hidden={collapsed} className="ps-4.25">
         {!collapsed &&
           rows.map((thread) => {
             if (thread === null) {
               return (
-                <li key={olderListId}>
-                  <Button
-                    variant="ghost"
-                    size="xs"
+                <li key={olderListId} className={CONVERSATION_BRANCH_CLASS_NAME}>
+                  <button
+                    type="button"
+                    className={REVEAL_ROW_CLASS_NAME}
                     aria-expanded={showOlder}
                     onClick={() => setShowOlder(!showOlder)}
                   >
                     {showOlder ? gt`Hide older` : gt`Show ${{ count: older.length }} older`}
-                  </Button>
+                  </button>
                 </li>
               );
             }
-            const threadRef = scopeThreadRef(environmentId, thread.id);
-            const key = scopedThreadKey(threadRef);
-            const selected = activeRowKey === key;
-            const renaming = conversationActions.renamingKey === key;
-            const title = thread.title;
-            const titleRenamed = thread.source.titleRenamed;
-            const firstLine = thread.source.latestVisibleMessage?.text
-              .trim()
-              .split(/\r\n?|\n/, 1)[0]
-              ?.trim();
-            const displayTitle =
-              titleRenamed === true ||
-              (title && title !== "New thread" && (title !== bot.name || titleRenamed === false))
-                ? title
-                : firstLine ||
-                  (thread.id === bot.primaryThreadId ? gt`Primary chat` : gt`New chat`);
-            const timestamp = thread.latestUserMessageAt ?? thread.updatedAt;
-            const needsAttention =
-              thread.hasPendingApprovals ||
-              thread.hasPendingUserInput ||
-              thread.hasActionableProposedPlan;
+            const key = botThreadKey(thread);
             return (
-              <li
+              <SidebarBotConversationRow
                 key={key}
-                className={cn(
-                  "group/bot-chat flex min-h-8 min-w-0 items-center gap-0.5 rounded-md pr-1 text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-                  selected && "bg-sidebar-row-selected font-medium text-sidebar-foreground",
-                )}
-                onContextMenu={(event) => {
-                  if (renaming) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  conversationActions.onContextMenu(
+                bot={bot}
+                thread={thread}
+                selected={activeRowKey === key}
+                revealActiveRow={revealActiveRow}
+                actions={conversationActions}
+              />
+            );
+          })}
+        {!collapsed && !hasChats && canStartChat ? (
+          <li className={CONVERSATION_BRANCH_CLASS_NAME}>
+            <button
+              type="button"
+              className={REVEAL_ROW_CLASS_NAME}
+              disabled={busy}
+              onClick={() => void start()}
+            >
+              <T>Start chat</T>
+            </button>
+          </li>
+        ) : null}
+      </ul>
+    </li>
+  );
+}
+
+function SidebarBotConversationRow({
+  bot,
+  thread,
+  selected,
+  revealActiveRow,
+  actions,
+}: {
+  bot: BotGroup["bot"];
+  thread: EnvironmentThreadShell;
+  selected: boolean;
+  revealActiveRow: RevealActiveRow;
+  actions: ConversationActions;
+}) {
+  const gt = useGT();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+  const key = scopedThreadKey(threadRef);
+  const renaming = actions.renamingKey === key;
+  const tasks = useSidebarSubtasks(threadRef, renaming ? undefined : thread.source?.subtaskSummary);
+  const { title, source } = thread;
+  const firstLine = source.latestVisibleMessage?.text
+    .trim()
+    .split(/\r\n?|\n/, 1)[0]
+    ?.trim();
+  const displayTitle =
+    source.titleRenamed === true ||
+    (title && title !== "New thread" && (title !== bot.name || source.titleRenamed === false))
+      ? title
+      : firstLine || (thread.id === bot.primaryThreadId ? gt`Primary chat` : gt`New chat`);
+  const timestamp = thread.latestUserMessageAt ?? thread.updatedAt;
+
+  return (
+    <li className={CONVERSATION_BRANCH_CLASS_NAME}>
+      <div
+        className={cn(
+          "rounded-md text-sidebar-foreground",
+          selected
+            ? "bg-sidebar-row-active light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+            : "hover:bg-sidebar-row-hover",
+        )}
+      >
+        {renaming ? (
+          <div className={CONVERSATION_ROW_CLASS_NAME}>
+            <ThreadRenameInput
+              title={actions.renamingTitle}
+              onTitleChange={actions.onTitleChange}
+              onCommit={() => actions.onCommitRename(threadRef, actions.renamingTitle)}
+              onCancel={actions.onCancelRename}
+            />
+          </div>
+        ) : (
+          <div
+            className="group/bot-chat relative flex items-center"
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              actions.onContextMenu(
+                threadRef,
+                { x: event.clientX, y: event.clientY },
+                contextMenuSourceOf(event),
+              );
+            }}
+          >
+            {tasks ? <SidebarSubtaskToggle tasks={tasks} className="ms-2.5" /> : null}
+            <BotConversationLink
+              ref={selected ? (node) => revealActiveRow(node, key) : undefined}
+              to="/$environmentId/$threadId"
+              params={{ environmentId: thread.environmentId, threadId: thread.id }}
+              selected={selected}
+              onClick={() => {
+                if (isMobile) setOpenMobile(false);
+              }}
+              className={cn(
+                CONVERSATION_ROW_CLASS_NAME,
+                "flex-1 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              )}
+            >
+              <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
+              {botConversationNeedsAttention(thread) ? (
+                <span
+                  role="img"
+                  className="size-1.5 shrink-0 rounded-full bg-warning"
+                  aria-label={gt`Needs attention`}
+                />
+              ) : threadRuntimeIsActive(thread.runtime) ? (
+                <span
+                  role="img"
+                  className="size-1.5 shrink-0 rounded-full bg-info"
+                  aria-label={gt`Working`}
+                />
+              ) : null}
+              <span className="inline-flex min-w-8 shrink-0 justify-end">
+                {timestamp ? <BotConversationTime timestamp={timestamp} /> : null}
+              </span>
+            </BotConversationLink>
+            <div className="absolute inset-y-0 end-2.5 flex items-center opacity-0 group-focus-within/bot-chat:opacity-100 group-hover/bot-chat:opacity-100 pointer-coarse:opacity-100">
+              <Button
+                variant="ghost-muted"
+                size="icon-xs"
+                aria-haspopup="menu"
+                aria-label={gt`Conversation actions for ${{ title: displayTitle }}`}
+                onClick={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  actions.onContextMenu(
                     threadRef,
-                    { x: event.clientX, y: event.clientY },
+                    { x: rect.left, y: rect.bottom + 4 },
                     contextMenuSourceOf(event),
                   );
                 }}
               >
-                {renaming ? (
-                  <div className="flex min-w-0 flex-1 items-center px-2">
-                    <ThreadRenameInput
-                      title={conversationActions.renamingTitle}
-                      onTitleChange={conversationActions.onTitleChange}
-                      onCommit={() =>
-                        conversationActions.onCommitRename(
-                          threadRef,
-                          conversationActions.renamingTitle,
-                        )
-                      }
-                      onCancel={conversationActions.onCancelRename}
-                    />
-                  </div>
-                ) : (
-                  <>
-                    <BotConversationLink
-                      ref={selected ? (node) => revealActiveRow(node, key) : undefined}
-                      to="/$environmentId/$threadId"
-                      params={{ environmentId, threadId: thread.id }}
-                      selected={selected}
-                      onClick={() => {
-                        if (isMobile) setOpenMobile(false);
-                      }}
-                      className="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-xs"
-                    >
-                      <MessageSquareIcon className="size-3 shrink-0 opacity-70" aria-hidden />
-                      <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
-                      {needsAttention ? (
-                        <span
-                          role="img"
-                          className="size-1.5 shrink-0 rounded-full bg-warning"
-                          aria-label={gt`Needs attention`}
-                        />
-                      ) : threadRuntimeIsActive(thread.runtime) ? (
-                        <span
-                          role="img"
-                          className="size-1.5 shrink-0 rounded-full bg-primary"
-                          aria-label={gt`Working`}
-                        />
-                      ) : null}
-                      {timestamp ? <BotConversationTime timestamp={timestamp} /> : null}
-                    </BotConversationLink>
-                    <div className="shrink-0 pointer-fine:opacity-0 group-focus-within/bot-chat:opacity-100 group-hover/bot-chat:opacity-100">
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-haspopup="menu"
-                        aria-label={gt`Conversation actions for ${{ title: displayTitle }}`}
-                        onClick={(event) => {
-                          const rect = event.currentTarget.getBoundingClientRect();
-                          conversationActions.onContextMenu(
-                            threadRef,
-                            { x: rect.left, y: rect.bottom + 4 },
-                            contextMenuSourceOf(event),
-                          );
-                        }}
-                      >
-                        <EllipsisIcon />
-                      </Button>
-                    </div>
-                  </>
-                )}
-              </li>
-            );
-          })}
-        {!collapsed && !hasChats && canStartChat ? (
-          <li>
-            <Button variant="ghost" size="xs" disabled={busy} onClick={() => void start()}>
-              <PlusIcon />
-              <T>Start chat</T>
-            </Button>
-          </li>
+                <EllipsisIcon />
+              </Button>
+            </div>
+          </div>
+        )}
+        {tasks ? (
+          <>
+            <div className="-mt-1 flex min-h-4 items-center gap-1.5 ps-10 pe-2.5 pb-1.5 text-xs text-secondary-label">
+              <SidebarSubtaskSummary tasks={tasks} />
+            </div>
+            <SidebarSubtasks tasks={tasks} onNavigate={actions.onActivate} className="ps-11.5" />
+          </>
         ) : null}
-      </ul>
+      </div>
     </li>
   );
 }

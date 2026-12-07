@@ -6,16 +6,22 @@ import { cn } from "~/lib/utils";
 import { projectIconColorClassName } from "~/projectIconColors";
 import { ProjectMonogram } from "../ProjectMonogram";
 
+const avatarSizes = {
+  xs: { frame: "size-4 rounded-sm", emoji: "text-xs", glyph: "size-3" },
+  sm: { frame: "size-5 rounded-md", emoji: "text-sm", glyph: "size-3.5" },
+  md: { frame: "size-10 rounded-xl", emoji: "text-2xl", glyph: "size-5" },
+} as const;
+
 export function BotAvatar({
   size = "sm",
   icon,
   name,
 }: {
-  size?: "sm" | "md";
+  size?: keyof typeof avatarSizes;
   icon?: ProjectIconOverride | null | undefined;
   name?: string | undefined;
 }) {
-  const frame = size === "sm" ? "size-5 rounded-md" : "size-10 rounded-xl";
+  const { frame, emoji, glyph: glyphSize } = avatarSizes[size];
   const glyph = icon?.kind === "lucide" ? lucideIconByName(icon.name) : null;
   return (
     <span
@@ -25,8 +31,7 @@ export function BotAvatar({
       className={cn(
         "inline-flex shrink-0 items-center justify-center",
         frame,
-        icon?.kind === "emoji" &&
-          cn("bg-muted leading-none", size === "sm" ? "text-sm" : "text-2xl"),
+        icon?.kind === "emoji" && cn("bg-muted leading-none", emoji),
         icon?.kind !== "emoji" &&
           icon?.kind !== "monogram" &&
           cn(
@@ -42,7 +47,7 @@ export function BotAvatar({
       ) : icon?.kind === "monogram" ? (
         <ProjectMonogram text={icon.text} color={icon.color} className={frame} />
       ) : (
-        createElement(glyph ?? BotIcon, { className: size === "sm" ? "size-3.5" : "size-5" })
+        createElement(glyph ?? BotIcon, { className: glyphSize })
       )}
     </span>
   );
