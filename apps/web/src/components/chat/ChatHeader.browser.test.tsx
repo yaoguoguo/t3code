@@ -1,4 +1,5 @@
-import { BotId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { BotId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -37,13 +38,14 @@ import { ChatHeader } from "./ChatHeader";
 
 function header(
   title: string,
-  flags?: { activeBotId: BotId; readOnly: boolean },
+  flags?: Partial<
+    Pick<ComponentProps<typeof ChatHeader>, "activeBotId" | "activeProject" | "readOnly">
+  >,
   onInspectBot = () => {},
 ) {
   return (
     <>
       <ChatHeader
-        {...flags}
         activeThreadEnvironmentId={EnvironmentId.make("environment")}
         activeThreadId={ThreadId.make("thread")}
         activeThreadTitle={title}
@@ -54,6 +56,7 @@ function header(
         onOpenThread={() => {}}
         rightPanelOpen={false}
         onNewThreadInProject={() => {}}
+        {...flags}
       />
       <div tabIndex={0}>Outside rename</div>
     </>
@@ -62,13 +65,32 @@ function header(
 
 it("opens the inspector from the bot breadcrumb and keeps the read-only status", async () => {
   const inspect = vi.fn();
+  const activeProject = {
+    id: ProjectId.make("scratch"),
+    environmentId: EnvironmentId.make("environment"),
+    isScratch: true as const,
+    title: "Scratch",
+    workspaceRoot: "/home/user/.t3/scratch",
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: "2026-06-01T00:00:00.000Z",
+    updatedAt: "2026-06-01T00:00:00.000Z",
+  };
   await using screen = await render(
-    header("Look-around", { activeBotId: BotId.make("research"), readOnly: true }, inspect),
+    header(
+      "Look-around",
+      { activeBotId: BotId.make("research"), activeProject, readOnly: true },
+      inspect,
+    ),
   );
   const breadcrumb = screen.getByRole("navigation", { name: "Thread breadcrumb" });
   await breadcrumb.getByRole("button", { name: "Research" }).click();
   expect(inspect).toHaveBeenCalledOnce();
+  await expect.element(breadcrumb.getByText("Look-around", { exact: true })).toBeVisible();
+  await expect.element(breadcrumb.getByText("No project", { exact: true })).not.toBeInTheDocument();
   await expect.element(screen.getByText("Read-only", { exact: true })).toBeVisible();
+  await screen.rerender(header("Look-around", { activeProject }));
+  await expect.element(breadcrumb.getByText("No project", { exact: true })).toBeVisible();
   await screen.rerender(
     header("Look-around", { activeBotId: BotId.make("missing"), readOnly: true }),
   );

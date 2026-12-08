@@ -240,9 +240,12 @@ export interface FakeThread {
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
   readonly providerSubagentOf?: ThreadId;
+  readonly delegatedSubagentOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
   readonly id: ThreadId;
+  readonly projectId?: ProjectId;
+  readonly branch?: OrchestrationV2ThreadShell["branch"];
   readonly title: string;
   readonly titleRenamed?: OrchestrationV2ThreadShell["titleRenamed"];
   /** Defaults to GPT-5.4 on Codex. */
@@ -330,21 +333,23 @@ export function threadWithQuestion(name: string, question: string): FakeThread {
   };
 }
 
-const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSubagentOf;
+const subagentParentOf = (thread: FakeThread) =>
+  thread.providerSubagentOf ?? thread.delegatedSubagentOf;
+const parentOf = (thread: FakeThread) => thread.sideChatOf ?? subagentParentOf(thread);
 
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
     id: thread.id,
-    projectId: PROJECT_ID,
+    projectId: thread.projectId ?? PROJECT_ID,
     title: thread.title,
     ...(thread.titleRenamed === undefined ? {} : { titleRenamed: thread.titleRenamed }),
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
     runtimeMode: "full-access",
     interactionMode: "default",
-    branch: "main",
+    branch: thread.branch === undefined ? "main" : thread.branch,
     worktreePath: null,
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
@@ -360,12 +365,16 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     lineage: {
       rootThreadId: parentOf(thread) ?? thread.id,
       parentThreadId: parentOf(thread) ?? null,
-      relationshipToParent: thread.providerSubagentOf ? "subagent" : null,
+      relationshipToParent: subagentParentOf(thread) ? "subagent" : null,
       ...(thread.sideChatOf ? { sideChat: true } : {}),
     },
     forkedFrom: null,
-    createdBy: thread.providerSubagentOf ? "agent" : "user",
-    creationSource: thread.providerSubagentOf ? "provider" : "web",
+    createdBy: subagentParentOf(thread) ? "agent" : "user",
+    creationSource: thread.providerSubagentOf
+      ? "provider"
+      : thread.delegatedSubagentOf
+        ? "mcp"
+        : "web",
     latestRunId: latest?.id ?? null,
     activeRunId: null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.

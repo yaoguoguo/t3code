@@ -10,6 +10,7 @@ import {
   ADD_PROJECT_SCOPE_ITEM_VALUE,
   filterSidebarProjectScopeItems,
   filterSidebarV2VisibleThreads,
+  groupSidebarBots,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   deleteSelectedThreadEntries,
@@ -51,7 +52,14 @@ import {
 } from "@t3tools/client-runtime/state/thread-sort";
 import { resolveProjectExpanded } from "../uiStateStore";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
-import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  BotId,
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 
 import {
   DEFAULT_INTERACTION_MODE,
@@ -67,6 +75,53 @@ import {
 } from "./sidebar/routeReveal";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
+
+it("keeps only the Bot conversations with Workers in the project scope", () => {
+  const botId = BotId.make("research");
+  const parent = makeThread({ id: ThreadId.make("research-parent"), botId });
+  const otherChat = makeThread({ id: ThreadId.make("research-other"), botId });
+  const projectId = ProjectId.make("worker-project");
+  const worker = makeThread({
+    id: ThreadId.make("research-worker"),
+    projectId,
+    lineage: {
+      rootThreadId: parent.id,
+      parentThreadId: parent.id,
+      relationshipToParent: "subagent",
+    },
+  });
+  const bots = [
+    {
+      environmentId: localEnvironmentId,
+      bot: {
+        id: botId,
+        name: "Research",
+        slug: "research",
+        defaultProjectId: null,
+        modelSelection: null,
+        runtimeMode: null,
+        interactionMode: null,
+        primaryThreadId: parent.id,
+        createdAt: parent.createdAt,
+        updatedAt: parent.updatedAt,
+        archivedAt: null,
+      },
+    },
+  ];
+  const scope = new Set([`${localEnvironmentId}:${projectId}`]);
+  expect(groupSidebarBots(bots, [parent, otherChat, worker], scope)).toMatchObject([
+    { threads: [{ id: parent.id }] },
+  ]);
+  expect(groupSidebarBots(bots, [parent, { ...worker, botId }], scope)).toMatchObject([
+    { threads: [{ id: parent.id }] },
+  ]);
+  expect(
+    groupSidebarBots(bots, [parent, { ...worker, archivedAt: worker.createdAt }], scope),
+  ).toEqual([]);
+  expect(
+    groupSidebarBots(bots, [parent, { ...worker, deletedAt: worker.createdAt }], scope),
+  ).toEqual([]);
+});
 
 it("folds only multiple quiet or settled Bot chats, preserving chats that still matter", () => {
   const now = Date.parse("2026-01-02T00:00:00.000Z");

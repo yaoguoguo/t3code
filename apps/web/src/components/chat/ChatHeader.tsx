@@ -97,7 +97,11 @@ export const ChatHeader = memo(function ChatHeader({
   onFindInThread,
 }: ChatHeaderProps) {
   const gt = useGT();
-  const activeProjectName = activeProject?.isScratch ? gt`No project` : activeProject?.title;
+  const showBotBreadcrumb = isServerThread && activeBotId != null;
+  const breadcrumbProject = showBotBreadcrumb && activeProject?.isScratch ? null : activeProject;
+  const activeProjectName = breadcrumbProject?.isScratch
+    ? gt`No project`
+    : breadcrumbProject?.title;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
@@ -270,7 +274,7 @@ export const ChatHeader = memo(function ChatHeader({
         ariaLabel={gt`Thread breadcrumb`}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
       >
-        {isServerThread && activeBotId != null ? (
+        {showBotBreadcrumb ? (
           <>
             <WorkspaceBreadcrumbItem>
               <ChatBotBadge
@@ -284,7 +288,7 @@ export const ChatHeader = memo(function ChatHeader({
             </WorkspaceBreadcrumbSeparator>
           </>
         ) : null}
-        {activeProject ? (
+        {breadcrumbProject ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">
               <SharedTooltipTrigger
@@ -304,7 +308,7 @@ export const ChatHeader = memo(function ChatHeader({
                   </>
                 }
               >
-                <ProjectFavicon project={activeProject} className="size-3.5" />
+                <ProjectFavicon project={breadcrumbProject} className="size-3.5" />
                 <MiddleTruncate
                   data-slot="workspace-breadcrumb-text"
                   value={activeProjectName ?? ""}

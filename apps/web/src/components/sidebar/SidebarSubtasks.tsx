@@ -1,7 +1,8 @@
+import { useParams } from "@tanstack/react-router";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { OrchestrationV2ThreadSubtask, ScopedThreadRef } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadSubtask, ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,
@@ -15,12 +16,13 @@ import {
 } from "lucide-react";
 import { useId, useState } from "react";
 import { cn } from "~/lib/utils";
-import { useChildThreadInputs, useQuietThreadShell } from "../../state/entities";
+import { useChildThreadInputs, useProjects, useQuietThreadShell } from "../../state/entities";
 import { useLinkedThreadOpener } from "../../state/linkedThreadView";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { useUiStateStore } from "../../uiStateStore";
 import { threadRelationshipStatusLabel } from "../chat/ThreadRelationshipIcon";
+import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { useSidebarMobile } from "../ui/sidebar";
@@ -34,10 +36,12 @@ export const SIDEBAR_TREE_BRANCH =
 export function useSidebarSubtasks(
   parent: ScopedThreadRef,
   summary: EnvironmentThreadShell["source"]["subtaskSummary"],
+  { defaultExpanded = false }: { defaultExpanded?: boolean } = {},
 ) {
   const key = scopedThreadKey(parent);
   const expanded = useUiStateStore(
-    (state) => summary !== undefined && state.expandedSubtaskThreads.has(key),
+    (state) =>
+      summary !== undefined && (state.subtaskThreadExpansionOverrides.get(key) ?? defaultExpanded),
   );
   const id = useId();
   const gt = useGT();
@@ -60,7 +64,16 @@ export function useSidebarSubtasks(
   for (const task of summary.attention ?? []) attention.set(task.id, task.kind);
   const { count } = summary;
   const label = gt`${plural({ count }, { one: part`${{ count }} subtask`, other: part`${{ count }} subtasks` })}`;
-  return { parent, key, id, expanded, label, attention, revision: summary.revision + ":" + count };
+  return {
+    parent,
+    key,
+    id,
+    expanded,
+    defaultExpanded,
+    label,
+    attention,
+    revision: summary.revision + ":" + count,
+  };
 }
 
 type SidebarSubtaskState = NonNullable<ReturnType<typeof useSidebarSubtasks>>;
@@ -82,7 +95,7 @@ export function SidebarSubtaskToggle(props: { tasks: SidebarSubtaskState; classN
       onDoubleClick={(event) => event.stopPropagation()}
       onClick={(event) => {
         event.stopPropagation();
-        useUiStateStore.getState().toggleSubtaskThread(tasks.key);
+        useUiStateStore.getState().toggleSubtaskThread(tasks.key, tasks.defaultExpanded);
       }}
     >
       <ChevronRightIcon aria-hidden className={cn("size-3.5", tasks.expanded && "rotate-90")} />
@@ -124,6 +137,8 @@ function priority(status: string) {
 
 function TaskRow(props: {
   parent: ScopedThreadRef;
+  parentProjectId: ProjectId;
+  showProjectContext?: boolean | undefined;
   task: Task;
   revision: string;
   attention: Attention | undefined;
@@ -136,6 +151,24 @@ function TaskRow(props: {
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const childRef = target(parent, task);
   const shell = useQuietThreadShell(childRef);
+  const projects = useProjects();
+  const project =
+    shell && (props.showProjectContext || shell.projectId !== props.parentProjectId)
+      ? projects.find(
+          (project) =>
+            project.environmentId === shell.environmentId &&
+            project.id === shell.projectId &&
+            project.isScratch !== true,
+        )
+      : undefined;
+  const branch = shell?.branch;
+  const selected = useParams({
+    strict: false,
+    select: (params) =>
+      !!childRef &&
+      params.environmentId === childRef.environmentId &&
+      params.threadId === childRef.threadId,
+  });
   const title = formatSubagentDisplayTitle(task.title || shell?.title || gt`Subagent`);
   const remote = useLinkedThreadOpener(parent, task.remoteChild, title);
   const query = useEnvironmentQuery(
@@ -170,6 +203,7 @@ function TaskRow(props: {
     <li className={cn(SIDEBAR_TREE_BRANCH, "before:h-1/2 before:w-2")}>
       <button
         type="button"
+        aria-current={selected ? "true" : undefined}
         onClick={() => {
           if (remote?.mode === "linked") {
             if (isMobile) setOpenMobile(false);
@@ -177,14 +211,17 @@ function TaskRow(props: {
           } else if (childRef) props.onNavigate(childRef);
           else setDetailOpen(true);
         }}
-        className="flex min-h-7 w-full cursor-pointer items-center gap-2 rounded-sm px-1 text-start text-xs hover:bg-sidebar-row-hover focus-visible:outline-2 focus-visible:outline-ring"
+        className={cn(
+          "grid min-h-7 w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 rounded-sm px-1 text-start text-xs focus-visible:outline-2 focus-visible:outline-ring",
+          project && "py-1",
+          selected
+            ? "bg-sidebar-row-active ring-1 ring-inset ring-sidebar-border"
+            : "hover:bg-sidebar-row-hover",
+        )}
       >
         <span
           dir="auto"
-          className={cn(
-            "min-w-0 flex-1 truncate",
-            status === "completed" && !attention && "text-secondary-label",
-          )}
+          className={cn("truncate", status === "completed" && !attention && "text-secondary-label")}
         >
           {title}
         </span>
@@ -203,6 +240,22 @@ function TaskRow(props: {
           <Icon aria-hidden className="size-3" />
           {label}
         </span>
+        {project ? (
+          <span className="col-span-full flex min-w-0 items-center gap-1 text-2xs text-sidebar-muted-foreground">
+            <ProjectFavicon project={project} className="size-3 shrink-0" />
+            <span dir="auto" className={cn("truncate", branch && "max-w-1/2 shrink-0")}>
+              {project.title}
+            </span>
+            {branch ? (
+              <>
+                <span aria-hidden>·</span>
+                <span dir="auto" className="truncate">
+                  {branch}
+                </span>
+              </>
+            ) : null}
+          </span>
+        ) : null}
       </button>
       {detailOpen ? (
         <Dialog open onOpenChange={setDetailOpen}>
@@ -233,29 +286,27 @@ function TaskRow(props: {
   );
 }
 
-export function SidebarSubtasks(props: {
+type SubtaskListProps = {
   tasks: SidebarSubtaskState;
+  parentProjectId: ProjectId;
+  showProjectContext?: boolean;
   onNavigate: (ref: ScopedThreadRef) => void;
-  className: string;
-}) {
+};
+
+export function SidebarSubtasks({ className, ...props }: SubtaskListProps & { className: string }) {
   return (
     <div
       id={props.tasks.id}
       hidden={!props.tasks.expanded}
-      className={cn("pe-2.5 pb-1.5 text-xs", props.className)}
+      className={cn("pe-2.5 pb-1.5 text-xs", className)}
       onPointerDown={(event) => event.stopPropagation()}
     >
-      {props.tasks.expanded ? (
-        <SubtaskList tasks={props.tasks} onNavigate={props.onNavigate} />
-      ) : null}
+      {props.tasks.expanded ? <SubtaskList {...props} /> : null}
     </div>
   );
 }
 
-function SubtaskList(props: {
-  tasks: SidebarSubtaskState;
-  onNavigate: (ref: ScopedThreadRef) => void;
-}) {
+function SubtaskList(props: SubtaskListProps) {
   const { parent, revision, attention } = props.tasks;
   const [showAll, setShowAll] = useState(false);
   const query = useEnvironmentQuery(
@@ -290,6 +341,8 @@ function SubtaskList(props: {
               <TaskRow
                 key={task.id}
                 parent={parent}
+                parentProjectId={props.parentProjectId}
+                showProjectContext={props.showProjectContext}
                 task={task}
                 revision={revision}
                 attention={attentionOf(task)}

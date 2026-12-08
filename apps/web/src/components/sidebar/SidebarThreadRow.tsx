@@ -1222,6 +1222,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       ) : null}
       <SidebarSubtasks
         tasks={tasks}
+        parentProjectId={thread.projectId}
         onNavigate={onThreadActivate}
         className={inTaskFolder ? "ps-10.5" : "ps-4"}
       />

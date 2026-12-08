@@ -3,6 +3,7 @@ import {
   BotId,
   MessageId,
   NodeId,
+  ProjectId,
   type ThreadId,
   WS_METHODS,
   type BotDetail,
@@ -223,35 +224,45 @@ it("renames and regenerates Bot conversations from the sidebar and chat header",
   await expect.element(mobileBots).not.toBeInTheDocument();
 });
 
-it("opens native details and finished child threads from a Bot conversation's subtask tree", async () => {
+it("shows and opens cross-project Workers from a Bot conversation's expanded tree", async () => {
   appAtomRegistry.reset();
   await page.viewport(1200, 800);
   const id = BotId.make("bot");
   const parent = { ...threadWithHistory("bot-parent", 1), botId: id, title: "Release research" };
-  const child = { ...threadWithHistory("bot-child", 1), providerSubagentOf: parent.id };
+  const targetProject = { id: ProjectId.make("worker-repo"), title: "Worker repository" };
+  const child = {
+    ...threadWithHistory("bot-child", 1),
+    botId: id,
+    delegatedSubagentOf: parent.id,
+    projectId: targetProject.id,
+    branch: "feat/release-worker",
+  };
   const approval = NodeId.make("native-approval");
-  using _environment = installFakeEnvironment([
-    {
-      ...parent,
-      subtaskAttention: [{ id: approval, kind: "approval" }],
-      subtasks: [
-        {
-          id: approval,
-          title: "Inspect branch",
-          status: "running",
-          childThreadId: null,
-          detail: "Checking branch rules",
-        },
-        {
-          id: NodeId.make("completed"),
-          title: "Verify release",
-          status: "completed",
-          childThreadId: child.id,
-        },
-      ],
-    },
-    child,
-  ]);
+  using _environment = installFakeEnvironment(
+    [
+      {
+        ...parent,
+        subtaskAttention: [{ id: approval, kind: "approval" }],
+        subtasks: [
+          {
+            id: approval,
+            title: "Inspect branch",
+            status: "running",
+            childThreadId: null,
+            detail: "Checking branch rules",
+          },
+          {
+            id: NodeId.make("completed"),
+            title: "Verify release",
+            status: "completed",
+            childThreadId: child.id,
+          },
+        ],
+      },
+      child,
+    ],
+    { extraProjects: [targetProject] },
+  );
   const bot = researchBot(id, parent.id);
   const idleBot = {
     ...researchBot(BotId.make("idle-bot"), null),
@@ -273,7 +284,7 @@ it("opens native details and finished child threads from a Bot conversation's su
   const botRow = bots.getByRole("button", { name: "Research", exact: true });
   const chat = bots.getByRole("link", { name: "Release research", exact: true });
   const toggle = bots.getByRole("button", { name: "2 subtasks", exact: true });
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
   expect(chat.element().closest("li")?.parentElement?.id).toBe(
     botRow.element().getAttribute("aria-controls"),
   );
@@ -286,14 +297,14 @@ it("opens native details and finished child threads from a Bot conversation's su
       .getAttribute("aria-controls"),
   );
   expect(toggle.element().parentElement?.closest("a, button, [role=button]")).toBeNull();
-  await expect.element(bots.getByText("· 1 Approval")).toBeVisible();
-
-  await toggle.click();
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(bots.getByText("2 subtasks", { exact: true })).not.toBeInTheDocument();
   const native = bots.getByRole("button", { name: "Inspect branch Approval" });
-  const completed = bots.getByRole("button", { name: "Verify release Done" });
+  const completed = bots.getByRole("button", { name: /Verify release/ });
   await expect.element(native).toBeVisible();
   await expect.element(completed).toBeVisible();
+  await expect.element(completed.getByText(targetProject.title, { exact: true })).toBeVisible();
+  await expect.element(completed.getByText(child.branch, { exact: true })).toBeVisible();
+  await expect.element(completed).not.toHaveAttribute("aria-current");
   const tree = document.getElementById(toggle.element().getAttribute("aria-controls")!);
   expect(tree?.contains(native.element())).toBe(true);
   expect(native.element().parentElement?.closest("a, button, [role=button]")).toBeNull();
@@ -302,14 +313,21 @@ it("opens native details and finished child threads from a Bot conversation's su
   await userEvent.keyboard("{Escape}");
   await toggle.click();
   await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(bots.getByText("· 1 Approval")).toBeVisible();
   await expect.element(completed).not.toBeInTheDocument();
   expect(router.state.location.pathname).toBe("/bots");
+
+  const projectPicker = screen.getByRole("combobox", { name: "Projects", exact: true });
+  await projectPicker.click();
+  await page.getByRole("option", { name: targetProject.title, exact: true }).click();
+  await expect.element(chat).toBeVisible();
 
   await page.viewport(390, 844);
   await page.getByRole("button", { name: "Toggle main sidebar", exact: true }).click();
   const mobileBots = page.getByRole("region", { name: "Bots" });
-  const mobileChild = mobileBots.getByRole("button", { name: "Verify release Done" });
+  const mobileChild = mobileBots.getByRole("button", { name: /Verify release/ });
   await mobileBots.getByRole("button", { name: "2 subtasks", exact: true }).click();
+  await expect.element(mobileChild).toBeVisible();
   await mobileChild.click();
   await expect.poll(() => router.state.location.pathname).toContain(child.id);
   await expect.element(mobileBots).not.toBeInTheDocument();
@@ -317,6 +335,11 @@ it("opens native details and finished child threads from a Bot conversation's su
   const mobileChat = mobileBots.getByRole("link", { name: "Release research", exact: true });
   await expect.element(mobileChat).toHaveAttribute("aria-current", "true");
   await expect.element(mobileChild).toBeVisible();
+  await expect.element(mobileChild).toHaveAttribute("aria-current", "true");
+  await expect.element(mobileChild).toHaveClass("bg-sidebar-row-active");
+  await expect
+    .element(page.getByRole("combobox", { name: `Projects: ${targetProject.title}`, exact: true }))
+    .toBeVisible();
   const activeCard = mobileChat.element().closest(".bg-sidebar-row-active");
   expect(activeCard?.contains(mobileChild.element())).toBe(true);
   expect(mobileChild.element().getBoundingClientRect().right).toBeLessThanOrEqual(390);

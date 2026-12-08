@@ -108,7 +108,8 @@ it.each(["folder", "card"] as const)(
       boringSidebarMultilineRows: true,
       onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
     });
-    const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+    // The default draft focuses its composer on mount, competing with sidebar keyboard input.
+    const router = getRouter(createMemoryHistory({ initialEntries: ["/bots"] }));
     await router.load();
     await using screen = await render(<AppRoot router={router} />, { router: false });
     const toggle = screen.getByRole("button", { name: "4 subtasks", exact: true });

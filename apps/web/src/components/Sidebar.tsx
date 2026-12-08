@@ -1189,6 +1189,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // The open draft's first send names its thread in place; a finalized draft reached by
   // navigation resolves through its redirect instead, and still reveals.
   const routeKeyInPlace = routeDraftThread?.promotedTo != null;
+  const sidebarBots = useAtomValue(
+    serverEnvironment.botsAcross(JSON.stringify(connectedEnvironmentIds)),
+  );
+  const chosenSidebarBotGroups = groupSidebarBots(
+    sidebarBots,
+    listedThreads,
+    chosenScopeProjectKeys,
+  );
 
   // History, the palette and links can open a thread the scope hides or the list
   // scrolled away; a remount starts at the top, so each mount scrolls to the open
@@ -1201,7 +1209,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     isSearching: isSearchingThreads,
     scopedProjectKeys: chosenScopeProjectKeys,
     delegatedUnderParent,
-    findThread: (key) => threads.find((candidate) => threadShellKey(candidate) === key),
+    // A Bot conversation can already be visible through a Worker in scope.
+    findThread: (key) =>
+      chosenSidebarBotGroups.some(({ threads }) =>
+        threads.some((thread) => threadShellKey(thread) === key),
+      )
+        ? undefined
+        : threads.find((thread) => threadShellKey(thread) === key),
   });
   const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
   const projectScopeKey = projectScopeKeys.length === 0 ? null : projectScopeKeys.join("\n");
@@ -1377,10 +1391,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   );
 
-  const sidebarBots = useAtomValue(
-    serverEnvironment.botsAcross(JSON.stringify(connectedEnvironmentIds)),
-  );
-  const sidebarBotGroups = groupSidebarBots(sidebarBots, listedThreads, scopedProjectKeys);
+  const sidebarBotGroups = revealWidensScope
+    ? groupSidebarBots(sidebarBots, listedThreads, null)
+    : chosenSidebarBotGroups;
   const sidebarBotKeys = new Set(
     sidebarBots.map(({ environmentId, bot }) => `${environmentId}:${bot.id}`),
   );

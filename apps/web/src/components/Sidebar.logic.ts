@@ -659,10 +659,25 @@ export function groupSidebarBots(
   scopedProjectKeys: ReadonlySet<string> | null,
 ) {
   const threadsByBot = new Map<string, EnvironmentThreadShell[]>();
+  const scopedWorkerParents = new Set<string>();
   const matchesScope = (environmentId: EnvironmentId, projectId: string) =>
     scopedProjectKeys === null || scopedProjectKeys.has(`${environmentId}:${projectId}`);
   for (const thread of threads) {
-    if (thread.botId == null || thread.archivedAt !== null || thread.deletedAt !== null) continue;
+    if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
+    const { relationshipToParent, parentThreadId } = thread.lineage;
+    if (relationshipToParent === "subagent") {
+      if (
+        scopedProjectKeys !== null &&
+        parentThreadId !== null &&
+        matchesScope(thread.environmentId, thread.projectId)
+      ) {
+        scopedWorkerParents.add(
+          scopedThreadKey(scopeThreadRef(thread.environmentId, parentThreadId)),
+        );
+      }
+      continue;
+    }
+    if (thread.botId == null) continue;
     const key = `${thread.environmentId}:${thread.botId}`;
     const list = threadsByBot.get(key);
     if (list) list.push(thread);
@@ -675,7 +690,11 @@ export function groupSidebarBots(
     const scopedThreads =
       scopedProjectKeys === null
         ? activeThreads
-        : activeThreads.filter((thread) => matchesScope(environmentId, thread.projectId));
+        : activeThreads.filter(
+            (thread) =>
+              matchesScope(environmentId, thread.projectId) ||
+              scopedWorkerParents.has(scopedThreadKey(scopeThreadRef(environmentId, thread.id))),
+          );
     if (
       scopedProjectKeys !== null &&
       scopedThreads.length === 0 &&

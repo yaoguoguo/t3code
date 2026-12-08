@@ -492,7 +492,13 @@ function SidebarBotConversationRow({
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const key = scopedThreadKey(threadRef);
   const renaming = actions.renamingKey === key;
-  const tasks = useSidebarSubtasks(threadRef, renaming ? undefined : thread.source?.subtaskSummary);
+  const tasks = useSidebarSubtasks(
+    threadRef,
+    renaming ? undefined : thread.source?.subtaskSummary,
+    {
+      defaultExpanded: true,
+    },
+  );
   const { title, source } = thread;
   const firstLine = source.latestVisibleMessage?.text
     .trim()
@@ -591,10 +597,18 @@ function SidebarBotConversationRow({
         )}
         {tasks ? (
           <>
-            <div className="-mt-1 flex min-h-4 items-center gap-1.5 ps-10 pe-2.5 pb-1.5 text-xs text-secondary-label">
-              <SidebarSubtaskSummary tasks={tasks} />
-            </div>
-            <SidebarSubtasks tasks={tasks} onNavigate={actions.onActivate} className="ps-11.5" />
+            {!tasks.expanded ? (
+              <div className="-mt-1 flex min-h-4 items-center gap-1.5 ps-10 pe-2.5 pb-1.5 text-xs text-secondary-label">
+                <SidebarSubtaskSummary tasks={tasks} />
+              </div>
+            ) : null}
+            <SidebarSubtasks
+              tasks={tasks}
+              parentProjectId={thread.projectId}
+              showProjectContext
+              onNavigate={actions.onActivate}
+              className="ps-11.5"
+            />
           </>
         ) : null}
       </div>
