@@ -6,6 +6,7 @@ import {
   BotId,
   EnvironmentId,
   NodeId,
+  ProjectId,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -21,6 +22,7 @@ import * as BotWaitPullRequestProbe from "../../../bots/BotWaitPullRequestProbe.
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
 import * as FeishuBotService from "../../../bots/feishu/FeishuBotService.ts";
+import * as LinearBotService from "../../../bots/linear/LinearBotService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
@@ -383,6 +385,9 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const peerId = BotId.make("peer");
+      const archivedId = BotId.make("archived");
+      const projectId = ProjectId.make("project:chat");
+      const chatThread = ThreadId.make("new-chat");
       const primaryThreadId = ThreadId.make("primary");
       const peer = {
         id: peerId,
@@ -414,11 +419,23 @@ it.effect(
               return { messageId: "message", externalChatId: "chat" };
             }),
         }),
+        Layer.mock(LinearBotService.LinearBotService)({
+          replyFromThread: (input) =>
+            Effect.sync(() => {
+              expect(input).toEqual({ threadId: boundThread, message: "Reply to Linear." });
+              calls.push("linear");
+              return { commentId: "comment", issueIdentifier: "ENG-17" };
+            }),
+        }),
         Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({
           delegateTask: (scope, input, bot) =>
             Effect.sync(() => {
               expect([boundThread, regularThread]).toContain(scope.thread?.threadId);
               expect(input.task).toBe("Check this.");
+              if (input.target?.projectId !== undefined) {
+                expect(input.target.projectId).toBe(projectId);
+                calls.push("delegate-target");
+              }
               expect(bot?.id).toBe(peerId);
               calls.push("delegate");
               return {
@@ -449,9 +466,44 @@ it.effect(
         ServerSettings.layerTest(),
         Layer.mock(BotService.BotService)({
           requireForThread: () => Effect.succeed(botId),
-          list: () =>
-            Effect.succeed([peer, { ...peer, id: BotId.make("archived"), archivedAt: timestamp }]),
+          list: () => Effect.succeed([peer, { ...peer, id: archivedId, archivedAt: timestamp }]),
+          findSummary: (id) =>
+            Effect.succeed(
+              id === archivedId
+                ? { ...peer, id, archivedAt: timestamp }
+                : id === peerId
+                  ? peer
+                  : caller,
+            ),
+          listThreads: (id) =>
+            Effect.succeed(
+              [null, timestamp].map((archivedAt) => ({
+                id: archivedAt === null ? primaryThreadId : workerThread,
+                projectId,
+                title: id === peerId ? "Peer chat" : "Own chat",
+                status: "idle" as const,
+                isPrimary: id !== peerId && archivedAt === null,
+                readOnly: false,
+                settled: false,
+                latestMessageExcerpt: null,
+                archivedAt,
+                createdAt: timestamp,
+                updatedAt: timestamp,
+              })),
+            ),
           get: ({ botId: id }) => Effect.succeed({ bot: id === peerId ? peer : caller }),
+          createThread: (input) =>
+            Effect.sync(() => {
+              calls.push(`chat:${input.botId}:${input.agent?.initialMessage ?? ""}`);
+              if (input.agent?.initialMessage !== undefined)
+                expect(input.projectId).toBe(projectId);
+              expect(input.agent?.senderThreadId).toBe(boundThread);
+              return {
+                bot: input.botId === peerId ? peer : caller,
+                threadId: chatThread,
+                isPrimary: input.setAsPrimary === true,
+              };
+            }),
           openPrimaryThread: () =>
             Effect.succeed({ bot: caller, threadId: primaryThreadId, created: false }),
           updateMemory: () => Effect.die("read-only threads must not mutate memory"),
@@ -486,6 +538,26 @@ it.effect(
           result("bot_notify_primary", { message: "Needs attention." }, primaryThreadId, false),
           result("bot_feishu_reply", { message: "Reply externally." }, boundThread, true),
           result("bot_feishu_reply", { message: "Reply externally." }, boundThread, false),
+          result("bot_linear_reply", { message: "Reply to Linear." }, boundThread, true),
+          result("bot_linear_reply", { message: "Reply to Linear." }, boundThread, false),
+          result("bot_chats_list", {}, boundThread, true),
+          result("bot_chats_list", { botId: peerId, includeArchived: true }, boundThread, false),
+          result("bot_chats_list", { botId: archivedId }, boundThread, false),
+          result("bot_new_chat", { initialMessage: "Blocked." }, boundThread, true),
+          result("bot_new_chat", {}, boundThread, false),
+          result(
+            "bot_new_chat",
+            { projectId, initialMessage: "Start fresh.", setAsPrimary: true },
+            boundThread,
+            false,
+          ),
+          result("bot_ask", { botId: peerId, projectId, task: "Check this." }, boundThread, false),
+          result(
+            "bot_ask",
+            { botId: peerId, projectId, newChat: true, task: "Independent review." },
+            boundThread,
+            false,
+          ),
         ]);
       }).pipe(Effect.provide(handlers));
       expect(toolResults).toMatchObject([
@@ -500,7 +572,44 @@ it.effect(
         { message: "This is already the Bot's primary thread." },
         { message: "This thread is running in read-only look-around mode." },
         { messageId: "message", externalChatId: "chat" },
+        { message: "This thread is running in read-only look-around mode." },
+        { commentId: "comment", issueIdentifier: "ENG-17" },
+        {
+          botId,
+          chats: [
+            {
+              threadId: primaryThreadId,
+              title: "Own chat",
+              isPrimary: true,
+              link: expect.any(String),
+            },
+          ],
+        },
+        {
+          botId: peerId,
+          chats: [
+            { title: "Peer chat", archivedAt: null },
+            { title: "Peer chat", archivedAt: timestamp },
+          ],
+        },
+        { message: "Unarchive the Bot before opening its thread." },
+        { message: "This thread is running in read-only look-around mode." },
+        { threadId: chatThread, link: expect.any(String), isPrimary: false },
+        { threadId: chatThread, link: expect.any(String), isPrimary: true },
+        { taskId, childThreadId: workerThread, status: "running" },
+        { childThreadId: chatThread, link: expect.any(String), status: "started" },
       ]);
-      expect(calls).toEqual(["delegate", "delegate", "notification", "feishu"]);
+      expect(calls).toEqual([
+        "delegate",
+        "delegate",
+        "notification",
+        "feishu",
+        "linear",
+        `chat:${botId}:`,
+        `chat:${botId}:Start fresh.`,
+        "delegate-target",
+        "delegate",
+        `chat:${peerId}:Independent review.`,
+      ]);
     }),
 );

@@ -3,6 +3,7 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  NodeId,
   type OrchestrationV2Command,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
@@ -95,6 +96,26 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+
+  expect(
+    ThreadManagementService.withCreationProvenance(
+      {
+        type: "delegated_task.request",
+        commandId: command.commandId,
+        parentThreadId: command.threadId,
+        parentRunId: RunId.make("run:client"),
+        parentNodeId: NodeId.make("node:client"),
+        targetProjectId: ProjectId.make("project:elsewhere"),
+        task: "Run elsewhere",
+        modelSelection: command.modelSelection,
+        runtimeMode: command.runtimeMode,
+        interactionMode: command.interactionMode,
+        createdBy: "agent",
+        creationSource: "mcp",
+      },
+      { createdBy: "user", creationSource: "web" },
+    ),
+  ).not.toHaveProperty("targetProjectId");
 });
 
 const layerReceiptsTest = CommandReceiptStore.layer.pipe(
@@ -171,6 +192,44 @@ it.effect(
     }).pipe(Effect.provide(layerTest));
   },
 );
+
+it.effect("checks provider enablement on a delegated task's target project", () => {
+  const targetProjectId = ProjectId.make("project:worker-target");
+  const instanceId = ProviderInstanceId.make("codex_work");
+  const dispatched: Array<string> = [];
+  const layerTest = layerDispatchChokepointTest(
+    ServerSettings.layerTest({
+      providerInstances: { [instanceId]: { driver: "codex", enabled: true } },
+      projectSettingsOverrides: {
+        [targetProjectId]: { providerInstances: { [instanceId]: { enabled: false } } },
+      },
+    }),
+  )(dispatched);
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const error = yield* Effect.flip(
+      threads.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("command:worker:disabled"),
+        parentThreadId: ThreadId.make("thread:thread-management:chokepoint"),
+        parentRunId: RunId.make("run:worker:parent"),
+        parentNodeId: NodeId.make("node:worker:parent"),
+        targetProjectId,
+        task: "Review the parser",
+        modelSelection: { instanceId, model: "test" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      }),
+    );
+    expect(error).toBeInstanceOf(
+      ThreadManagementService.ThreadManagementProviderInstanceDisabledError,
+    );
+    expect(error).toMatchObject({ projectId: targetProjectId, instanceId });
+    expect(dispatched).toEqual([]);
+  }).pipe(Effect.provide(layerTest));
+});
 
 it.effect(
   "a replay of an already-accepted command id dispatches despite the instance now being disabled",

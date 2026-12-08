@@ -144,6 +144,7 @@ import * as BotService from "./bots/BotService.ts";
 import * as BotItemsService from "./bots/BotItemsService.ts";
 import * as BotWaitsService from "./bots/BotWaitsService.ts";
 import * as FeishuBotService from "./bots/feishu/FeishuBotService.ts";
+import * as LinearBotService from "./bots/linear/LinearBotService.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
@@ -1051,6 +1052,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(BotItemsService.BotItemsService)({}),
   Layer.mock(BotWaitsService.BotWaitsService)({}),
   Layer.mock(FeishuBotService.FeishuBotService)({}),
+  Layer.mock(LinearBotService.LinearBotService)({}),
   Layer.mock(TextGeneration.TextGeneration)({}),
   Workflows.layerDisabled,
   Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),

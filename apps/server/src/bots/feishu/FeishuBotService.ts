@@ -519,9 +519,13 @@ const make = Effect.gen(function* () {
         if (previous && !live) return { _tag: "ignored", reason: "thread_unavailable" };
         const { threadId } = live
           ? { threadId: bound.id }
-          : yield* (
-              isPrimary ? bots.openPrimaryThread({ botId }) : bots.createThread({ botId })
-            ).pipe(
+          : yield* Effect.gen(function* () {
+              return isPrimary
+                ? yield* bots.openPrimaryThread({ botId })
+                : yield* bots
+                    .createThread({ botId })
+                    .pipe(Effect.provideService(ThreadManagement.ThreadManagementService, threads));
+            }).pipe(
               Effect.provideService(ThreadLaunch.ThreadLaunchService, launch),
               Effect.provideService(ManagedProjectFolders.ManagedProjectFolders, managedFolders),
               Effect.provideService(ProjectStore.ProjectStoreV2, projects),

@@ -5,21 +5,21 @@ import { CursorSettings } from "./settings.ts";
 
 export const cursorClient = defineProviderClient({
   driverKind: ProviderDriverKind.make("cursor"),
-  label: "Grok Build",
+  label: "Cursor",
   modelFamilies: ["Grok "],
   acpRegistryAgentIds: ["cursor", "grok-build"],
   settingsSchema: CursorSettings,
   environmentFields: [
     {
       name: "CURSOR_API_KEY",
-      label: "Grok Build API key",
+      label: "Cursor API key",
       description: "Optional. Overrides browser sign-in for this provider.",
       placeholder: "Paste API key",
       sensitive: true,
     },
   ],
   icon: {
-    // Cube mark used in the official Grok Build product artwork.
+    // Cursor cube mark.
     viewBox: "0 0 466.73 532.09",
     fill: { light: "#0F0F0F", dark: "#F5F5F5" },
     paths: [

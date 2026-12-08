@@ -92,6 +92,7 @@ export function assertSubagentV2NestedApprovalOutput(
   const pendingThreads = pendingShell.threads;
   const rootShell = pendingThreads.find((thread) => thread.id === projection.thread.id);
   assert.equal(rootShell?.pendingRuntimeRequest?.id, request.id);
+  assert.deepEqual(rootShell?.subtaskSummary?.attention, [{ id: child.id, kind: "approval" }]);
   for (const nested of [childProjection, grandchildProjection]) {
     const nestedShell = pendingThreads.find((thread) => thread.id === nested.thread.id);
     assert.isDefined(nestedShell, `${nested.thread.id} exists while the approval is pending`);

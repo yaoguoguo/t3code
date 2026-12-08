@@ -10,6 +10,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Runtime from "effect/Runtime";
 import { afterAll, beforeEach, vi } from "vite-plus/test";
 
 const clerkStateDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-clerk-"));
@@ -191,7 +192,7 @@ describe("DesktopClerk", () => {
   });
 
   it.effect.each(["before configure", "after configure"] as const)(
-    "reveals the running window when a second instance launches %s",
+    "reveals the running packaged window when a second instance launches %s",
     (entry) => {
       storageMock.mockReturnValue(storageAdapter);
       createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
@@ -221,10 +222,47 @@ describe("DesktopClerk", () => {
         assert.strictEqual(yield* Effect.promise(() => revealed.promise), window);
       }).pipe(
         Effect.scoped,
-        Effect.provide(layerDesktopClerk(true, [], "darwin", undefined, undefined, listeners)),
+        Effect.provide(layerDesktopClerk(false, [], "darwin", undefined, undefined, listeners)),
         Effect.provideService(ElectronApp.ElectronApp, electronApp),
         Effect.provideService(ElectronWindow.ElectronWindow, electronWindow),
         Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
+      );
+    },
+  );
+
+  it.effect(
+    "does not take macOS focus on repeated development launches, including queued launches",
+    () => {
+      storageMock.mockReturnValue(storageAdapter);
+      createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
+      const listeners = new Map<string, (...args: unknown[]) => void>();
+      const webLink = "t3code-dev://new?prompt=test";
+      const received = Promise.withResolvers<string>();
+      const reveal = vi.fn(() => Effect.void);
+      return Effect.gen(function* () {
+        const clerk = yield* DesktopClerk.DesktopClerk;
+        const launch = listeners.get("second-instance")!;
+        launch({}, ["t3"]);
+        yield* clerk.configure;
+        launch({}, ["t3"]);
+        launch({}, ["t3"]);
+        launch({}, ["t3", webLink]);
+        assert.equal(yield* Effect.promise(() => received.promise), webLink);
+        assert.equal(reveal.mock.calls.length, 0);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerDesktopClerk(true, [], "darwin", undefined, undefined, listeners)),
+        Effect.provideService(ElectronApp.ElectronApp, {
+          on: () => Effect.void,
+        } as unknown as ElectronApp.ElectronApp["Service"]),
+        Effect.provideService(ElectronWindow.ElectronWindow, {
+          currentMainOrFirst: Effect.succeedSome({ id: 1 }),
+          reveal,
+        } as unknown as ElectronWindow.ElectronWindow["Service"]),
+        Effect.provideService(DesktopWebLinks.DesktopWebLinks, {
+          ...ignoreWebLinks,
+          receive: (url) => Effect.sync(() => received.resolve(url)),
+        }),
       );
     },
   );
@@ -299,6 +337,9 @@ describe("DesktopClerk", () => {
         const exit = yield* Effect.exit(Effect.scoped(Layer.build(runtime)));
 
         assert.isTrue(Exit.hasInterrupts(exit));
+        const onExit = vi.fn();
+        Runtime.defaultTeardown(exit, onExit);
+        assert.deepEqual(onExit.mock.calls, [[0]]);
         assert.deepEqual(events, [
           "setPath:userData:/tmp/app-data/t3code-v2",
           "requestSingleInstanceLock",

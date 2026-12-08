@@ -1681,6 +1681,27 @@ export function createServerEnvironmentAtoms<R, E>(
       registry.refresh(botFeishuConfig(target));
       registry.refresh(botFeishuBindings(target));
     });
+  const botLinearConfig = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:bots:linear-config",
+    tag: WS_METHODS.botsLinearGet,
+    refreshIntervalMs: 30_000,
+    idleTtlMs: 0,
+  });
+  const botLinearBindings = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:server:bots:linear-bindings",
+    tag: WS_METHODS.botsLinearListBindings,
+    refreshIntervalMs: 30_000,
+    idleTtlMs: 0,
+  });
+  const refreshLinear = (
+    target: { environmentId: EnvironmentId; input: { botId: BotId } },
+    registry: AtomRegistry.AtomRegistry,
+  ) =>
+    Effect.sync(() => {
+      const key = { environmentId: target.environmentId, input: { botId: target.input.botId } };
+      registry.refresh(botLinearConfig(key));
+      registry.refresh(botLinearBindings(key));
+    });
   const refreshChangedBot = (
     { environmentId, input }: { environmentId: EnvironmentId; input: { botId: BotId } },
     registry: AtomRegistry.AtomRegistry,
@@ -1951,6 +1972,8 @@ export function createServerEnvironmentAtoms<R, E>(
     botsAcross,
     botFeishuConfig,
     botFeishuBindings,
+    botLinearConfig,
+    botLinearBindings,
     botsOpenPrimaryThread,
     botWorkers: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:bots:workers",
@@ -2332,7 +2355,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:bots:delete",
       tag: WS_METHODS.botsDelete,
       onSuccess: (target, registry) =>
-        Effect.andThen(refreshChangedBot(target, registry), refreshFeishu(target, registry)),
+        refreshChangedBot(target, registry).pipe(
+          Effect.andThen(refreshFeishu(target, registry)),
+          Effect.andThen(refreshLinear(target, registry)),
+        ),
     }),
     botsFeishuUpsert: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bots:feishu-upsert",
@@ -2353,6 +2379,26 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:bots:feishu-test",
       tag: WS_METHODS.botsFeishuTestConnection,
       onSuccess: refreshFeishu,
+    }),
+    botsLinearUpsert: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:linear-upsert",
+      tag: WS_METHODS.botsLinearUpsert,
+      onSuccess: refreshLinear,
+    }),
+    botsLinearDelete: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:linear-delete",
+      tag: WS_METHODS.botsLinearDelete,
+      onSuccess: refreshLinear,
+    }),
+    botsLinearRotateWebhookToken: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:linear-rotate-token",
+      tag: WS_METHODS.botsLinearRotateWebhookToken,
+      onSuccess: refreshLinear,
+    }),
+    botsLinearTestConnection: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:linear-test",
+      tag: WS_METHODS.botsLinearTestConnection,
+      onSuccess: refreshLinear,
     }),
     botsUpdateMemory: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bots:update-memory",

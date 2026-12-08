@@ -75,6 +75,7 @@ import * as BotWaitsService from "../bots/BotWaitsService.ts";
 import * as BotWaitPullRequestProbe from "../bots/BotWaitPullRequestProbe.ts";
 import * as PullRequestProviderRegistry from "../pullRequest/PullRequestProviderRegistry.ts";
 import * as FeishuBotService from "../bots/feishu/FeishuBotService.ts";
+import * as LinearBotService from "../bots/linear/LinearBotService.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -474,6 +475,23 @@ const layerFeishu = FeishuBotService.layer.pipe(
 );
 
 export const layerProduction = Layer.mergeAll(
+  LinearBotService.layerReplies.pipe(
+    Layer.provide(layerEventSink),
+    Layer.provideMerge(
+      LinearBotService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            layerBotsProvided,
+            layerManagedProjectFoldersProvided,
+            layerThreadLaunchProvided,
+            layerThreadManagementProvided,
+            ProjectionStore.layer,
+            ProjectStore.layer,
+          ),
+        ),
+      ),
+    ),
+  ),
   FeishuBotService.layerReplies.pipe(
     Layer.provide(Layer.merge(ProjectionStore.layer, layerEventSink)),
     Layer.provideMerge(layerFeishu),

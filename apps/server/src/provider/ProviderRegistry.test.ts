@@ -4699,7 +4699,7 @@ it.layer(
             providers.find((provider) => provider.instanceId === "cursor"),
             {
               driver: ProviderDriverKind.make("cursor"),
-              displayName: "Grok Build",
+              displayName: "Cursor",
             },
           );
         }).pipe(Effect.provide(runtimeServices));

@@ -144,6 +144,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.botsReadFile]: AuthOrchestrationReadScope,
   [WS_METHODS.botsFeishuGet]: AuthOrchestrationReadScope,
   [WS_METHODS.botsFeishuListBindings]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsLinearGet]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsLinearListBindings]: AuthOrchestrationReadScope,
   [WS_METHODS.botsListWorkers]: AuthOrchestrationReadScope,
   [WS_METHODS.botsListItems]: AuthOrchestrationReadScope,
   [WS_METHODS.botsListWaits]: AuthOrchestrationReadScope,

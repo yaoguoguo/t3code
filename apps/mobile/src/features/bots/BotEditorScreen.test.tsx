@@ -8,6 +8,7 @@ import {
   type BotWriteFileInput,
   type BotDeleteFileInput,
   type BotFeishuConfig,
+  type BotLinearConfig,
   type BotItemSummary,
   type BotTrackedItemSummary,
   type BotThreadSummary,
@@ -24,6 +25,7 @@ const {
   selectDetail,
   saveProfile,
   saveFeishu,
+  saveLinear,
   unarchiveThread,
   refreshChats,
   writeFile,
@@ -36,6 +38,7 @@ const {
   selectDetail: vi.fn(),
   saveProfile: vi.fn(),
   saveFeishu: vi.fn(),
+  saveLinear: vi.fn(),
   unarchiveThread: vi.fn(),
   refreshChats: vi.fn(),
   writeFile: vi.fn(),
@@ -145,6 +148,33 @@ const feishu: BotFeishuConfig = {
   createdAt: timestamp,
   updatedAt: timestamp,
 };
+const linear: BotLinearConfig = {
+  botId: bot.id,
+  enabled: true,
+  hasApiKey: false,
+  hasSigningSecret: true,
+  triggerMention: true,
+  mentionHandle: "",
+  triggerLabel: null,
+  triggerOnIssueCreated: false,
+  triggerOnAssigned: false,
+  triggerOnStateChanged: false,
+  whoCanAskMode: "everyone",
+  allowedActorIds: [],
+  teamKeys: [],
+  viewerId: "viewer",
+  viewerName: "Maya",
+  viewerEmail: "maya@example.com",
+  orgName: "Acme",
+  webhook: {
+    path: "/api/hooks/bot-linear%3Abot/token",
+    url: "https://hooks.example.test/linear/token",
+  },
+  lastEventAt: null,
+  lastError: null,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+};
 
 vi.mock("react-native", () => ({
   View: Children,
@@ -213,7 +243,10 @@ vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => selectDetail,
 }));
 vi.mock("./useOpenBotChat", () => ({ useOpenBotChat: () => vi.fn() }));
-vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
+vi.mock("../../state/session", () => ({
+  useEnvironmentScope: () => true,
+  usePreparedConnection: () => ({ _tag: "None" }),
+}));
 vi.mock("../../state/threads", () => ({
   threadEnvironment: { unarchive: { run: unarchiveThread } },
 }));
@@ -243,6 +276,12 @@ vi.mock("../../state/server", () => {
       botsFeishuDelete: permission,
       botsFeishuTestConnection: permission,
       botsFeishuRotateWebhookToken: permission,
+      botLinearConfig: () => "linear",
+      botLinearBindings: () => "linear-bindings",
+      botsLinearUpsert: { ...permission, run: saveLinear },
+      botsLinearDelete: permission,
+      botsLinearTestConnection: permission,
+      botsLinearRotateWebhookToken: permission,
       scheduledTasksLive: () => "schedules",
       botsCreateThread: { ...permission, run: createThread },
       botsUpsert: { ...permission, run: saveProfile },
@@ -267,6 +306,24 @@ const topicEntry: BotFileEntry = {
 const fileEntries = new Map<string, string>();
 vi.mock("../../state/query", () => ({
   useEnvironmentQuery: (query: string) => {
+    if (query === "linear") return { data: { config: linear }, error: null };
+    if (query === "linear-bindings")
+      return {
+        data: {
+          bindings: [
+            {
+              issueId: "linear-issue",
+              issueIdentifier: "ENG-17",
+              issueTitle: "Fix onboarding",
+              issueUrl: "https://linear.app/acme/issue/ENG-17",
+              threadId: "linear-thread",
+              lastActorId: "maya-id",
+              lastActorName: "Maya",
+            },
+          ],
+        },
+        error: null,
+      };
     const lastSave: BotUpsertInput | undefined = saveProfile.mock.lastCall?.[0]?.input;
     const toolOverrides = lastSave?.toolOverrides;
     return {
@@ -428,6 +485,7 @@ it("persists item preferences, replies, and navigates to Bot threads in its envi
   unarchiveThread.mockResolvedValue({ _tag: "Success", value: undefined });
   saveProfile.mockResolvedValue({ _tag: "Success", value: { bot } });
   saveFeishu.mockResolvedValue({ _tag: "Success", value: { config: feishu } });
+  saveLinear.mockResolvedValue({ _tag: "Success", value: { config: linear } });
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
@@ -529,6 +587,26 @@ it("persists item preferences, replies, and navigates to Bot threads in its envi
     expect(selectDetail).toHaveBeenLastCalledWith({
       name: "Thread",
       params: { environmentId: "host", threadId: "feishu-thread" },
+    });
+    act(() => press("Manage Linear channel"));
+    expect(container.textContent).toContain("Verified as Maya in Acme.");
+    act(() => press("New issues"));
+    act(() => press("Only allowed Linear users"));
+    act(() => press("Add Maya"));
+    await act(async () => press("Save Linear channel"));
+    expect(saveLinear).toHaveBeenCalledWith({
+      environmentId: "host",
+      input: expect.objectContaining({
+        botId: bot.id,
+        triggerOnIssueCreated: true,
+        whoCanAskMode: "allowlist",
+        allowedActorIds: ["maya-id"],
+      }),
+    });
+    act(() => press("ENG-17: Fix onboarding"));
+    expect(selectDetail).toHaveBeenLastCalledWith({
+      name: "Thread",
+      params: { environmentId: "host", threadId: "linear-thread" },
     });
     act(() => press("Local worker"));
     expect(selectDetail).toHaveBeenLastCalledWith({

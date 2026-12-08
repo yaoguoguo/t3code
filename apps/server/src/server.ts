@@ -182,6 +182,8 @@ import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as CodexManagedTokenBroker from "./provider/CodexManagedTokenBroker.ts";
 import * as WebhookRoute from "./scheduledTasks/webhookRoute.ts";
 import * as FeishuApiClient from "./bots/feishu/feishuClient.ts";
+import * as LinearBotApiClient from "./bots/linear/linearClient.ts";
+import * as IssueTrackerHostLive from "./issue/IssueTrackerHostLive.ts";
 import * as RelayDeliveryProof from "./scheduledTasks/RelayDeliveryProof.ts";
 import * as HeldHooksWaker from "./relay/HeldHooksWaker.ts";
 import * as McpOAuth from "./auth/McpOAuth.ts";
@@ -670,6 +672,9 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(layerTaskFolders),
   Layer.provide(layerScheduledTaskWebhookOrigin),
   Layer.provide(FeishuApiClient.layer),
+  Layer.provide(LinearBotApiClient.layer),
+  Layer.provide(IssueTrackerHostLive.layer),
+  Layer.provide(IssueTrackerBindings.layer),
   Layer.provide(ProviderUsageAnalytics.layer),
   Layer.provide(layerCheckpointStore),
   Layer.provide(layerGitWorkflow),

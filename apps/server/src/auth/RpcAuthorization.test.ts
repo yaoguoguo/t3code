@@ -56,6 +56,8 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.botsListThreads,
       WS_METHODS.botsFeishuGet,
       WS_METHODS.botsFeishuListBindings,
+      WS_METHODS.botsLinearGet,
+      WS_METHODS.botsLinearListBindings,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
     }
@@ -75,6 +77,10 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.botsFeishuDelete,
       WS_METHODS.botsFeishuRotateWebhookToken,
       WS_METHODS.botsFeishuTestConnection,
+      WS_METHODS.botsLinearUpsert,
+      WS_METHODS.botsLinearDelete,
+      WS_METHODS.botsLinearRotateWebhookToken,
+      WS_METHODS.botsLinearTestConnection,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }

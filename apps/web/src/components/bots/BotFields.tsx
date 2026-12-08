@@ -10,13 +10,16 @@ import { pickModelSelection } from "@t3tools/shared/model";
 import { useGT, useMessages } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
 import { useId, type ReactNode } from "react";
+import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useProjects } from "~/state/entities";
 import { useEnvironmentProviders } from "~/state/environments";
+import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { Button } from "../ui/button";
 import { CollapsibleTrigger } from "../ui/collapsible";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import { resolveBotModelOptions } from "./BotFields.logic";
 
 export const botCardClass = "min-w-0 space-y-3 rounded-xl border border-border/70 bg-card/50 p-4";
 
@@ -44,7 +47,8 @@ export function BotDefaultsFields({
     (project) =>
       project.environmentId === environmentId && project.archivedAt == null && !project.isScratch,
   );
-  const providers = useEnvironmentProviders().get(environmentId) ?? [];
+  const settings = useEnvironmentSettings(environmentId);
+  const providers = useEnvironmentProviders().get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
   const {
     defaultProjectId: projectId,
     modelSelection: model,
@@ -52,21 +56,23 @@ export function BotDefaultsFields({
     interactionMode: interaction,
   } = value;
   const projectOptions = projects.map((project) => ({ value: project.id, label: project.title }));
-  const modelOptions = providers
-    .filter((provider) => provider.enabled)
-    .flatMap((provider) =>
-      provider.models.map((entry) => ({
-        selection: { instanceId: provider.instanceId, model: entry.slug },
-        label: `${provider.displayName ?? provider.instanceId} · ${entry.name}`,
-      })),
-    );
-  const models = modelOptions.map((entry) => ({
-    value: modelKey(entry.selection),
-    label: entry.label,
-  }));
-  if (model && !models.some((option) => option.value === modelKey(model))) {
-    models.unshift({ value: modelKey(model), label: model.model });
-  }
+  const selectedProject = projects.find((project) => project.id === projectId);
+  const { options: modelOptions, fallbackOption } = resolveBotModelOptions({
+    providers,
+    settings,
+    projectId: projectId ?? null,
+    projectWorkspaceRoot: selectedProject?.workspaceRoot ?? null,
+    selectedModel: model ?? null,
+  });
+  const models = [
+    ...(fallbackOption
+      ? [{ value: modelKey(fallbackOption.selection), label: fallbackOption.label }]
+      : []),
+    ...modelOptions.map((entry) => ({
+      value: modelKey(entry.selection),
+      label: entry.label,
+    })),
+  ];
 
   return (
     <>

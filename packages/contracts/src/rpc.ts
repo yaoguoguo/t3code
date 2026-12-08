@@ -682,6 +682,12 @@ export const WS_METHODS = {
   botsFeishuDelete: "bots.feishuDelete",
   botsFeishuRotateWebhookToken: "bots.feishuRotateWebhookToken",
   botsFeishuTestConnection: "bots.feishuTestConnection",
+  botsLinearGet: "bots.linearGet",
+  botsLinearListBindings: "bots.linearListBindings",
+  botsLinearUpsert: "bots.linearUpsert",
+  botsLinearDelete: "bots.linearDelete",
+  botsLinearRotateWebhookToken: "bots.linearRotateWebhookToken",
+  botsLinearTestConnection: "bots.linearTestConnection",
   botsUpsert: "bots.upsert",
   botsSetArchived: "bots.setArchived",
   botsDelete: "bots.delete",
@@ -2597,6 +2603,36 @@ const WsBotsFeishuTestConnectionRpc = Rpc.make(WS_METHODS.botsFeishuTestConnecti
   success: Bot.BotFeishuTestConnectionResult,
   error: Bot.BotFeishuError,
 });
+const WsBotsLinearGetRpc = Rpc.make(WS_METHODS.botsLinearGet, {
+  payload: Bot.BotLinearGetInput,
+  success: Bot.BotLinearGetResult,
+  error: Bot.BotLinearError,
+});
+const WsBotsLinearListBindingsRpc = Rpc.make(WS_METHODS.botsLinearListBindings, {
+  payload: Bot.BotLinearListBindingsInput,
+  success: Bot.BotLinearListBindingsResult,
+  error: Bot.BotLinearError,
+});
+const WsBotsLinearUpsertRpc = Rpc.make(WS_METHODS.botsLinearUpsert, {
+  payload: Bot.BotLinearUpsertInput,
+  success: Bot.BotLinearMutationResult,
+  error: Bot.BotLinearError,
+});
+const WsBotsLinearDeleteRpc = Rpc.make(WS_METHODS.botsLinearDelete, {
+  payload: Bot.BotLinearDeleteInput,
+  success: Bot.BotLinearDeleteResult,
+  error: Bot.BotLinearError,
+});
+const WsBotsLinearRotateWebhookTokenRpc = Rpc.make(WS_METHODS.botsLinearRotateWebhookToken, {
+  payload: Bot.BotLinearRotateWebhookTokenInput,
+  success: Bot.BotLinearMutationResult,
+  error: Bot.BotLinearError,
+});
+const WsBotsLinearTestConnectionRpc = Rpc.make(WS_METHODS.botsLinearTestConnection, {
+  payload: Bot.BotLinearTestConnectionInput,
+  success: Bot.BotLinearTestConnectionResult,
+  error: Bot.BotLinearError,
+});
 const WsBotsUpsertRpc = Rpc.make(WS_METHODS.botsUpsert, {
   payload: Bot.BotUpsertInput,
   success: Bot.BotMutationResult,
@@ -2928,6 +2964,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsBotsFeishuDeleteRpc,
   WsBotsFeishuRotateWebhookTokenRpc,
   WsBotsFeishuTestConnectionRpc,
+  WsBotsLinearGetRpc,
+  WsBotsLinearListBindingsRpc,
+  WsBotsLinearUpsertRpc,
+  WsBotsLinearDeleteRpc,
+  WsBotsLinearRotateWebhookTokenRpc,
+  WsBotsLinearTestConnectionRpc,
   WsBotsUpsertRpc,
   WsBotsSetArchivedRpc,
   WsBotsDeleteRpc,

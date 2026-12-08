@@ -24,6 +24,8 @@ import {
   type BotCreateThreadInput,
   type BotFeishuConfig,
   type BotFeishuUpsertInput,
+  type BotLinearConfig,
+  type BotLinearUpsertInput,
   type BotSubscribeEvent,
   type BotThreadSummary,
   type OrchestrationV2Command,
@@ -50,6 +52,8 @@ import { startI18n, whenLocaleReady } from "~/i18n/runtime";
 import { getRouter } from "~/router";
 import {
   answerRpc,
+  CLAUDE_PROVIDER,
+  CODEX_PROVIDER,
   dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -122,6 +126,15 @@ it("manages a bot from creation through its primary chat", async () => {
     {
       acceptCommands: true,
       extraProjects: [{ id: ProjectId.make("project-tiktok"), title: "TikTok" }],
+      providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+      settings: {
+        providerInstances: {
+          claudeAgent: { driver: "claudeAgent", enabled: false },
+        },
+        providerModelPreferences: {
+          codex: { hiddenModels: ["gpt-5.5"], modelOrder: [] },
+        },
+      },
     },
   );
   const threadId = ThreadId.make("bot-thread");
@@ -291,6 +304,7 @@ it("manages a bot from creation through its primary chat", async () => {
       ],
     }),
   );
+  using _linearGet = answerRpc(WS_METHODS.botsLinearGet, () => Effect.succeed({ config: null }));
   const schedule: ScheduledTask = {
     id: ScheduledTaskId.make("nightly"),
     title: "Look for new research",
@@ -446,6 +460,15 @@ it("manages a bot from creation through its primary chat", async () => {
   await iconPicker.getByRole("button", { name: "Save icon" }).click();
   await createDialog.getByRole("textbox", { name: /SOUL.md/ }).fill("Help with research");
   await createDialog.getByRole("button", { name: "Defaults & initial memory" }).click();
+  await createDialog.getByRole("combobox", { name: "Default model" }).click();
+  await expect.element(page.getByRole("option", { name: "Codex · GPT-5.4" })).toBeVisible();
+  await expect
+    .element(page.getByRole("option", { name: "Codex · GPT-5.5" }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("option", { name: "Claude · Claude Opus 4.6" }))
+    .not.toBeInTheDocument();
+  await page.getByRole("option", { name: "Inherit project default" }).click();
   await createDialog.getByRole("textbox", { name: "MEMORY.md" }).fill("Initial notes");
   await createDialog.getByRole("button", { name: "Create", exact: true }).click();
   const workspace = screen.getByRole("main");
@@ -870,6 +893,163 @@ it("manages a bot from creation through its primary chat", async () => {
   await expect
     .element(screen.getByRole("navigation").getByText("会话", { exact: true }))
     .toBeVisible();
+});
+
+it("configures the Linear channel and opens its issue links from Automations", async () => {
+  await page.viewport(1400, 900);
+  const date = "2026-06-01T00:00:00.000Z";
+  const id = BotId.make("linear-bot");
+  const threadId = ThreadId.make("linear-issue-thread");
+  const bot: BotDetail = {
+    id,
+    name: "Research",
+    slug: "linear-bot",
+    defaultProjectId: PROJECT_ID,
+    modelSelection: null,
+    runtimeMode: null,
+    interactionMode: null,
+    primaryThreadId: null,
+    archivedAt: null,
+    createdAt: date,
+    updatedAt: date,
+    soulMarkdown: "",
+    memoryMarkdown: "",
+    memoryUpdatedAt: null,
+    memoryRevisions: [],
+  };
+  using _environment = installFakeEnvironment([{ ...threadWithHistory(threadId, 0), botId: id }], {
+    acceptCommands: true,
+  });
+  using _live = answerRpc(WS_METHODS.botsSubscribe, () =>
+    Stream.make({ type: "snapshot", bots: [bot] }),
+  );
+  using _get = answerRpc(WS_METHODS.botsGet, () => Effect.succeed({ bot }));
+  using _feishu = answerRpc(WS_METHODS.botsFeishuGet, () => Effect.succeed({ config: null }));
+  using _waits = answerRpc(WS_METHODS.botsListWaits, () => Effect.succeed({ waits: [] }));
+  using _items = answerRpc(WS_METHODS.botsListItems, () => Effect.succeed({ items: [] }));
+  const linearWebhook = {
+    path: "/api/hooks/bot-linear%3Alinear-bot/linear-token",
+    url: "https://hooks.example.test/bot-linear%3Alinear-bot/linear-token",
+  };
+  let linear: BotLinearConfig | null = null;
+  const saveLinear = vi.fn((input: BotLinearUpsertInput) => {
+    linear = {
+      botId: input.botId,
+      enabled: input.enabled,
+      hasApiKey: Boolean(input.apiKey) || Boolean(linear?.hasApiKey),
+      hasSigningSecret: Boolean(input.signingSecret) || Boolean(linear?.hasSigningSecret),
+      triggerMention: input.triggerMention ?? true,
+      mentionHandle: input.mentionHandle ?? "",
+      triggerLabel: input.triggerLabel ?? null,
+      triggerOnIssueCreated: input.triggerOnIssueCreated ?? false,
+      triggerOnAssigned: input.triggerOnAssigned ?? false,
+      triggerOnStateChanged: input.triggerOnStateChanged ?? false,
+      whoCanAskMode: input.whoCanAskMode ?? "everyone",
+      teamKeys: input.teamKeys ?? [],
+      allowedActorIds: input.allowedActorIds ?? [],
+      viewerId: null,
+      viewerName: null,
+      viewerEmail: null,
+      orgName: null,
+      webhook: linearWebhook,
+      lastEventAt: null,
+      lastError: null,
+      createdAt: date,
+      updatedAt: date,
+    };
+    return { config: linear };
+  });
+  using _linearGet = answerRpc(WS_METHODS.botsLinearGet, () => Effect.succeed({ config: linear }));
+  using _linearSave = answerRpc(WS_METHODS.botsLinearUpsert, (input: BotLinearUpsertInput) =>
+    Effect.sync(() => saveLinear(input)),
+  );
+  using _linearTest = answerRpc(WS_METHODS.botsLinearTestConnection, () =>
+    Effect.sync(() => {
+      if (linear === null) throw new Error("Linear must be configured before testing it");
+      const identity = {
+        viewerId: "viewer",
+        viewerName: "Maya",
+        viewerEmail: "maya@example.com",
+        orgName: "Acme",
+      };
+      linear = { ...linear, ...identity };
+      return { ok: true, ...identity, error: null };
+    }),
+  );
+  using _linearBindings = answerRpc(WS_METHODS.botsLinearListBindings, () =>
+    Effect.succeed({
+      bindings: [
+        {
+          botId: id,
+          issueId: "linear-issue",
+          issueIdentifier: "ENG-17",
+          issueTitle: "Fix onboarding",
+          issueUrl: "https://linear.app/acme/issue/ENG-17",
+          threadId: threadId,
+          lastActorId: "actor_maya",
+          lastActorName: "Maya",
+          updatedAt: date,
+        },
+      ],
+    }),
+  );
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, onboardingCompletedAt: date });
+  const router = getRouter(
+    createMemoryHistory({
+      initialEntries: [`/bots?env=${ENVIRONMENT_ID}&bot=${id}&tab=automations`],
+    }),
+  );
+  await router.load();
+  // The app root brings its own router.
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+  const workspace = screen.getByRole("main");
+  const linearCard = workspace.getByRole("region", { name: "Linear", exact: true });
+  await linearCard.getByRole("button", { name: "Linear", exact: true }).click();
+  await linearCard.getByLabelText("Webhook signing secret").fill("test-signing-secret");
+  await linearCard.getByRole("textbox", { name: "Mention handle" }).fill("research");
+  await linearCard.getByRole("textbox", { name: "Label trigger" }).fill("bot:research");
+  await linearCard.getByRole("switch", { name: "New issues" }).click();
+  await linearCard.getByRole("switch", { name: "Assignee changes" }).click();
+  await linearCard.getByRole("switch", { name: "State changes" }).click();
+  await linearCard.getByRole("textbox", { name: "Team keys" }).fill("ENG, Design");
+  await linearCard.getByRole("button", { name: "Save Linear channel" }).click();
+  await expect
+    .element(linearCard.getByRole("textbox", { name: "Webhook URL" }))
+    .toHaveValue(linearWebhook.url);
+  expect(saveLinear).toHaveBeenCalledWith(
+    expect.objectContaining({
+      botId: id,
+      signingSecret: "test-signing-secret",
+      mentionHandle: "research",
+      triggerLabel: "bot:research",
+      triggerOnIssueCreated: true,
+      triggerOnAssigned: true,
+      triggerOnStateChanged: true,
+      teamKeys: ["eng", "design"],
+    }),
+  );
+  await expect.element(linearCard.getByLabelText("Webhook signing secret")).toHaveValue("");
+  await linearCard.getByRole("button", { name: "Test connection" }).click();
+  await expect.element(linearCard.getByText("Verified as Maya in Acme.")).toBeVisible();
+  await linearCard.getByRole("combobox", { name: "Who can ask" }).click();
+  await page.getByRole("option", { name: "Only allowed Linear users" }).click();
+  await linearCard.getByRole("button", { name: "Add Maya" }).click();
+  await linearCard.getByRole("button", { name: "Save Linear channel" }).click();
+  expect(saveLinear).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      whoCanAskMode: "allowlist",
+      allowedActorIds: ["actor_maya"],
+    }),
+  );
+  await page.viewport(390, 844);
+  await expect
+    .element(linearCard.getByRole("link", { name: "ENG-17: Fix onboarding" }))
+    .toHaveAttribute("href", expect.stringContaining(`/${threadId}`));
+  await expect
+    .element(linearCard.getByRole("link", { name: "Open in Linear" }))
+    .toHaveAttribute("href", "https://linear.app/acme/issue/ENG-17");
+  await page.viewport(1400, 900);
+  await linearCard.getByRole("button", { name: "Linear", exact: true }).click();
 });
 
 it("browses Bot Home, edits and deletes files, and opens topics from Identity", async () => {

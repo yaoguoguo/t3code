@@ -1070,7 +1070,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           providerInstances: {
             cursor_work: {
               driver: "cursor",
-              displayName: "Cursor",
+              displayName: "Grok Build",
               config: { customModels: ["saved-sdk-model"] },
             },
             cursor_custom: { driver: "cursor", displayName: "Work account" },
@@ -1094,7 +1094,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.isUndefined(settings.providerInstances[ProviderInstanceId.make("grok")]);
       assert.deepEqual(settings.providerInstances[ProviderInstanceId.make("cursor_work")], {
         driver: ProviderDriverKind.make("cursor"),
-        displayName: "Grok Build",
+        displayName: "Cursor",
         enabled: true,
         config: { customModels: ["saved-sdk-model"] },
       });
@@ -3640,10 +3640,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           })
           .pipe(Effect.flip);
         assert.equal(rejected.operation, "use-disallowed-provider");
-        assert.equal(
-          rejected.message,
-          "Example Corp's policy does not allow the Grok Build provider.",
-        );
+        assert.equal(rejected.message, "Example Corp's policy does not allow the Cursor provider.");
         // Switching it on for one project is enabling it too.
         const perProject = yield* service
           .updateSettings({

@@ -34,6 +34,7 @@ import * as WebhookRoute from "./webhookRoute.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as FeishuBotService from "../bots/feishu/FeishuBotService.ts";
+import * as LinearBotService from "../bots/linear/LinearBotService.ts";
 
 class WebhookTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.webhooks) {}
 
@@ -93,6 +94,7 @@ const handlerFor = (
   ) => Effect.Effect<WebhookTriggerResult, ScheduledTaskError>,
   secrets: ReadonlyMap<string, string> = linkedSecrets,
   feishu: Partial<FeishuBotService.FeishuBotService["Service"]> = {},
+  linear: Partial<LinearBotService.LinearBotService["Service"]> = {},
 ) =>
   HttpRouter.toWebHandler(
     HttpApiBuilder.layer(WebhookTestApi).pipe(
@@ -101,6 +103,7 @@ const handlerFor = (
       Layer.provide(Layer.mock(ScheduledTaskService)({ triggerWebhook: trigger })),
       Layer.provide([hooks, ManagedPolicy.layerTest()]),
       Layer.provide(Layer.mock(FeishuBotService.FeishuBotService)(feishu)),
+      Layer.provide(Layer.mock(LinearBotService.LinearBotService)(linear)),
       Layer.provide(
         Layer.mock(ServerSecretStore.ServerSecretStore)({
           get: (name) =>
@@ -134,6 +137,35 @@ const post = (
 ) => new Request(`http://env.local${path}`, { method: "POST", body, headers });
 
 describe("webhook route", () => {
+  it.live("routes Linear POSTs with the bearer, delivery header, and raw bytes", () =>
+    Effect.gen(function* () {
+      const body = '{ "type": "Issue", "action": "create" }';
+      const { handler, dispose } = handlerFor(
+        () => Effect.die("Not a task hook"),
+        undefined,
+        {},
+        {
+          handleWebhook: ({ hookId, token, headers, rawBody }) =>
+            Effect.sync(() => {
+              expect(hookId).toBe("bot-linear:bot");
+              expect(token).toBe("bearer");
+              expect(headers["linear-delivery"]).toBe("delivery");
+              expect(new TextDecoder().decode(rawBody)).toBe(body);
+              return { _tag: "accepted" };
+            }),
+        },
+      );
+      yield* Effect.addFinalizer(() => Effect.promise(dispose));
+      const path = "/api/hooks/bot-linear%3Abot/bearer";
+      const response = yield* Effect.promise(() =>
+        handler(post(path, body, { "Linear-Delivery": "delivery" })),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-t3-hook-outcome")).toBe("accepted");
+      const get = yield* Effect.promise(() => handler(new Request("http://env.local" + path)));
+      expect(get.status).toBe(405);
+    }).pipe(Effect.scoped),
+  );
   it.live("forwards the exact Feishu body and returns a synchronous URL challenge", () =>
     Effect.gen(function* () {
       const bodies: string[] = [];

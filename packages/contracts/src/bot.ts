@@ -469,6 +469,97 @@ export class BotFeishuError extends Schema.TaggedError<BotFeishuError>()("BotFei
   message: Schema.String,
 }) {}
 
+export const LinearWhoCanAskMode = Schema.Literals(["everyone", "allowlist"]);
+export type LinearWhoCanAskMode = typeof LinearWhoCanAskMode.Type;
+const LinearSettingText = TrimmedNonEmptyString.check(Schema.isMaxLength(256));
+const LinearSettingsList = Schema.Array(LinearSettingText).check(Schema.isMaxLength(200));
+const LinearSecret = TrimmedNonEmptyString.check(Schema.isMaxLength(4096));
+const LinearIdentity = {
+  viewerId: Schema.NullOr(Schema.String),
+  viewerName: Schema.NullOr(Schema.String),
+  viewerEmail: Schema.NullOr(Schema.String),
+  orgName: Schema.NullOr(Schema.String),
+};
+const LinearTriggers = {
+  triggerMention: Schema.Boolean,
+  mentionHandle: Schema.String.check(Schema.isMaxLength(256)),
+  triggerLabel: Schema.NullOr(LinearSettingText),
+  triggerOnIssueCreated: Schema.Boolean,
+  triggerOnAssigned: Schema.Boolean,
+  triggerOnStateChanged: Schema.Boolean,
+  teamKeys: LinearSettingsList,
+  whoCanAskMode: LinearWhoCanAskMode,
+  allowedActorIds: LinearSettingsList,
+};
+export const BotLinearWebhookEndpoint = Schema.Struct({
+  path: TrimmedNonEmptyString,
+  url: Schema.NullOr(TrimmedNonEmptyString),
+});
+export const BotLinearConfig = Schema.Struct({
+  botId: BotId,
+  enabled: Schema.Boolean,
+  hasApiKey: Schema.Boolean,
+  hasSigningSecret: Schema.Boolean,
+  ...LinearTriggers,
+  ...LinearIdentity,
+  webhook: BotLinearWebhookEndpoint,
+  lastEventAt: Schema.NullOr(IsoDateTime),
+  lastError: Schema.NullOr(Schema.String),
+  blockedByPolicy: Schema.optionalKey(Schema.String),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type BotLinearConfig = typeof BotLinearConfig.Type;
+export const BotLinearBinding = Schema.Struct({
+  botId: BotId,
+  issueId: TrimmedNonEmptyString,
+  issueIdentifier: TrimmedNonEmptyString,
+  issueTitle: Schema.NullOr(Schema.String),
+  issueUrl: Schema.NullOr(Schema.String),
+  threadId: ThreadId,
+  lastActorId: Schema.NullOr(Schema.String),
+  lastActorName: Schema.NullOr(Schema.String),
+  updatedAt: IsoDateTime,
+});
+export type BotLinearBinding = typeof BotLinearBinding.Type;
+export const BotLinearGetInput = BotGetInput;
+export const BotLinearGetResult = Schema.Struct({ config: Schema.NullOr(BotLinearConfig) });
+export const BotLinearListBindingsInput = BotGetInput;
+export const BotLinearListBindingsResult = Schema.Struct({
+  bindings: Schema.Array(BotLinearBinding),
+});
+export const BotLinearUpsertInput = Schema.Struct({
+  botId: BotId,
+  enabled: Schema.Boolean,
+  apiKey: Schema.optionalKey(LinearSecret),
+  clearApiKey: Schema.optionalKey(Schema.Boolean),
+  signingSecret: Schema.optionalKey(LinearSecret),
+  clearSigningSecret: Schema.optionalKey(Schema.Boolean),
+  triggerMention: Schema.optionalKey(LinearTriggers.triggerMention),
+  mentionHandle: Schema.optionalKey(LinearTriggers.mentionHandle),
+  triggerLabel: Schema.optionalKey(LinearTriggers.triggerLabel),
+  triggerOnIssueCreated: Schema.optionalKey(LinearTriggers.triggerOnIssueCreated),
+  triggerOnAssigned: Schema.optionalKey(LinearTriggers.triggerOnAssigned),
+  triggerOnStateChanged: Schema.optionalKey(LinearTriggers.triggerOnStateChanged),
+  teamKeys: Schema.optionalKey(LinearTriggers.teamKeys),
+  whoCanAskMode: Schema.optionalKey(LinearTriggers.whoCanAskMode),
+  allowedActorIds: Schema.optionalKey(LinearTriggers.allowedActorIds),
+});
+export type BotLinearUpsertInput = typeof BotLinearUpsertInput.Type;
+export const BotLinearMutationResult = Schema.Struct({ config: BotLinearConfig });
+export const BotLinearDeleteInput = BotGetInput;
+export const BotLinearDeleteResult = BotGetInput;
+export const BotLinearRotateWebhookTokenInput = BotGetInput;
+export const BotLinearTestConnectionInput = BotGetInput;
+export const BotLinearTestConnectionResult = Schema.Struct({
+  ok: Schema.Boolean,
+  ...LinearIdentity,
+  error: Schema.NullOr(Schema.String),
+});
+export class BotLinearError extends Schema.TaggedError<BotLinearError>()("BotLinearError", {
+  message: Schema.String,
+}) {}
+
 export const BotWaitKind = Schema.Literals(["timer", "pull_request"]);
 export const BotWaitStatus = Schema.Literals(["waiting", "fired", "expired", "cancelled"]);
 export const BotWaitSummary = Schema.Struct({

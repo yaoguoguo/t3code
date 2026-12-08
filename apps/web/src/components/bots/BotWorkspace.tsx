@@ -55,6 +55,7 @@ import { BotLiveItems, BotSchedules } from "./BotActivity";
 import { BotWaitsSection } from "./BotWaitsSection";
 import { BotChatsTab } from "./BotChatsTab";
 import { BotFeishuSection } from "./BotFeishuSection";
+import { BotLinearSection } from "./BotLinearSection";
 import { BotFilesTab, BotTopicMemoryCard } from "./BotFilesTab";
 import {
   BotDefaultsFields,
@@ -549,6 +550,7 @@ function WorkspaceContent({
           <BotWaitsSection environmentId={environmentId} botId={bot.id} />
           <BotSchedules environmentId={environmentId} bot={bot} />
           <BotFeishuSection environmentId={environmentId} botId={bot.id} />
+          <BotLinearSection environmentId={environmentId} botId={bot.id} />
         </>
       ) : null}
       {tab === "settings" ? (
@@ -566,7 +568,7 @@ function WorkspaceContent({
             </h3>
             <BotSettingSwitch
               label={gt({ context: "Bot status switch" })`Enabled`}
-              description={gt`Pause look-around schedules, waits, automatic memory maintenance, and incoming Feishu messages without archiving this bot.`}
+              description={gt`Pause look-around schedules, waits, automatic memory maintenance, and incoming channel events without archiving this bot.`}
               checked={bot.enabled !== false}
               disabled={!canSave || locked}
               onChange={(enabled) => saveProfile({ enabled }, () => {})}

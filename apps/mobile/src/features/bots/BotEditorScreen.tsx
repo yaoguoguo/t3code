@@ -42,6 +42,7 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import { BotChats, BotItems, BotSchedules, BotWaits } from "./BotActivity";
 import { BotAvatar } from "./BotAvatar";
 import { BotFeishuSection } from "./BotFeishuSection";
+import { BotLinearSection } from "./BotLinearSection";
 import { BotFilesSection } from "./BotFilesSection";
 import { BotToolsSection } from "./BotToolsSection";
 import { BotTrackedItems } from "./BotTrackedItems";
@@ -267,7 +268,7 @@ function BotEditor({
         <View className="gap-3 px-4 py-3">
           <BotSettingSwitch
             label={gt({ context: "Bot status switch" })`Enabled`}
-            description={gt`Pause look-around schedules, waits, automatic memory maintenance, and incoming Feishu messages without archiving this bot.`}
+            description={gt`Pause look-around schedules, waits, automatic memory maintenance, and incoming channel events without archiving this bot.`}
             checked={enabled}
             disabled={!canSave || locked}
             onChange={setEnabledDraft}
@@ -524,6 +525,7 @@ function BotEditor({
           <BotWaits environmentId={environmentId} botId={bot.id} />
           <BotSchedules environmentId={environmentId} bot={bot} />
           <BotFeishuSection environmentId={environmentId} botId={bot.id} />
+          <BotLinearSection environmentId={environmentId} botId={bot.id} />
           {canArchive || canDelete ? (
             <SettingsSection
               title={gt`Danger zone`}

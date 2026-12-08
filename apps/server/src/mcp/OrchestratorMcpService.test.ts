@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  BotId,
   CommandId,
   ContextTransferId,
   EnvironmentId,
@@ -2746,10 +2747,19 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
-  it.effect("gives a worktree child in a project whose folder holds several repositories", () =>
+  it.effect.each([
+    "same-project",
+    "bot-cross-project",
+    "ordinary-cross-project",
+    "archived-target",
+  ] as const)("routes multi-repository worktree delegation: %s", (scenario) =>
     Effect.gen(function* () {
       // A plain project folder: Git finds no repository at its root, only in a/ and b/.
       const workspaceRoot = "/work/several-repos";
+      const crossProject = scenario !== "same-project";
+      const targetProjectId = crossProject ? ProjectId.make("project:worker-target") : projectId;
+      const parentBotId =
+        scenario === "ordinary-cross-project" ? undefined : BotId.make("test-bot");
       const commands: Array<unknown> = [];
       const task = {
         id: taskId,
@@ -2773,7 +2783,12 @@ describe("OrchestratorMcpService provider resolution", () => {
                     const parent = parentProjection(commands.length > 0 ? [task] : []);
                     return {
                       ...parent,
-                      thread: { ...parent.thread, worktreePath: null },
+                      thread: {
+                        ...parent.thread,
+                        ...(parentBotId === undefined ? {} : { botId: parentBotId }),
+                        branch: crossProject ? "parent-branch" : null,
+                        worktreePath: crossProject ? "/parent/worktree" : null,
+                      },
                     } as OrchestrationV2ThreadProjection;
                   })()
                 : childProjection,
@@ -2797,8 +2812,14 @@ describe("OrchestratorMcpService provider resolution", () => {
         ]),
         adapterRegistryLayer([codexInstanceId]),
         Layer.mock(ProjectService.ProjectService)({
-          getById: () =>
-            Effect.succeedSome({ id: projectId, title: "parent", workspaceRoot } as never),
+          getById: (id) =>
+            Effect.succeedSome({
+              id,
+              title: "Target",
+              workspaceRoot,
+              archivedAt: scenario === "archived-target" ? "2026-01-01T00:00:00.000Z" : null,
+              deletedAt: null,
+            } as never),
         }),
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
@@ -2814,8 +2835,16 @@ describe("OrchestratorMcpService provider resolution", () => {
       const layerService = OrchestratorMcpService.layer.pipe(
         Layer.provide(
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
-            isNonGitProject: () => Effect.succeed(true),
-            childWorktreeRepositories: () => Effect.undefined,
+            isNonGitProject: (id) =>
+              Effect.sync(() => {
+                assert.equal(id, targetProjectId);
+                return true;
+              }),
+            childWorktreeRepositories: (input) =>
+              Effect.sync(() => {
+                assert.deepEqual(input, { projectId: targetProjectId, parentWorktreePath: null });
+                return undefined;
+              }),
           }),
         ),
         Layer.provide(
@@ -2833,16 +2862,30 @@ describe("OrchestratorMcpService provider resolution", () => {
             isolation: "worktree",
             mode: "async",
             clientRequestId: "worktree-several-repos",
+            ...(crossProject ? { target: { projectId: targetProjectId } } : {}),
           })
           .pipe(Effect.result);
+        if (scenario === "ordinary-cross-project" || scenario === "archived-target") {
+          assert.isTrue(Result.isFailure(result));
+          if (Result.isSuccess(result)) return;
+          assert.equal(result.failure.code, "invalid_request");
+          assert.equal(
+            result.failure.message,
+            scenario === "ordinary-cross-project"
+              ? "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project."
+              : `Project ${targetProjectId} is not active.`,
+          );
+          assert.isEmpty(commands);
+          return;
+        }
         assert.isTrue(
           Result.isSuccess(result),
           `worktree isolation was refused: ${Result.isFailure(result) ? result.failure.message : ""}`,
         );
-        assert.equal(
-          (commands[0] as { workspaceStrategy?: { type: string } }).workspaceStrategy?.type,
-          "worktree",
-        );
+        assert.deepInclude(commands[0] as object, {
+          workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
+          ...(crossProject ? { targetProjectId } : {}),
+        });
       }).pipe(Effect.provide(layerService));
     }),
   );

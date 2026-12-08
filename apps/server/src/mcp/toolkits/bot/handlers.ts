@@ -1,4 +1,10 @@
-import { type BotError, CommandId, MessageId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  BotError,
+  type BotId,
+  CommandId,
+  MessageId,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import * as Effect from "effect/Effect";
 
@@ -6,6 +12,7 @@ import * as BotService from "../../../bots/BotService.ts";
 import * as BotItemsService from "../../../bots/BotItemsService.ts";
 import * as BotWaitsService from "../../../bots/BotWaitsService.ts";
 import * as FeishuBotService from "../../../bots/feishu/FeishuBotService.ts";
+import * as LinearBotService from "../../../bots/linear/LinearBotService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import { unavailable } from "../../threadAccess.ts";
@@ -25,6 +32,55 @@ const callerBot = Effect.gen(function* () {
   const bots = yield* BotService.BotService;
   const botId = yield* bots.requireForThread(thread.threadId).pipe(Effect.mapError(failure));
   return { scope, thread, bots, botId };
+});
+
+const peerBot = Effect.fn("BotToolkit.peerBot")(function* (
+  bots: BotService.BotService["Service"],
+  targetId: BotId,
+  callerId: BotId | undefined,
+) {
+  if (targetId === callerId) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "A Bot cannot ask itself.",
+    });
+  }
+  const bot = yield* bots.findSummary(targetId).pipe(Effect.mapError(failure));
+  if (bot === undefined) return yield* failure(new BotError({ reason: "not-found" }));
+  if (bot.archivedAt !== null) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "The requested Bot is archived.",
+    });
+  }
+  return bot;
+});
+
+type AskInput = typeof BotToolkit.tools.bot_ask.parametersSchema.Type;
+type NewChatInput = typeof BotToolkit.tools.bot_new_chat.parametersSchema.Type;
+const startChat = Effect.fn("BotToolkit.startChat")(function* (
+  { newChat: _newChat, botId: targetId, task, ...input }: AskInput,
+  { runtimeMode, interactionMode }: McpToolAccess.StartedModes,
+) {
+  const { scope, thread, bots, botId } = yield* callerBot;
+  const bot = yield* peerBot(bots, targetId, botId);
+  const { threadId: childThreadId } = yield* bots
+    .createThread({
+      ...input,
+      botId: targetId,
+      agent: {
+        senderThreadId: thread.threadId,
+        runtimeMode,
+        interactionMode,
+        initialMessage: task,
+      },
+    })
+    .pipe(Effect.mapError(failure));
+  return {
+    childThreadId,
+    link: McpInvocationContext.threadLinkFor(scope, childThreadId, input.title ?? bot.name),
+    status: "started" as const,
+  };
 });
 
 export const layer = McpToolAccess.toLayer(BotToolkit, {
@@ -182,6 +238,21 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
       );
     }),
   ),
+  bot_linear_reply: McpToolAccess.actsAsCaller(({ message }) =>
+    Effect.gen(function* () {
+      const { thread } = yield* callerBot;
+      const linear = yield* LinearBotService.LinearBotService;
+      return yield* linear.replyFromThread({ threadId: thread.threadId, message }).pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: error.message,
+            }),
+        ),
+      );
+    }),
+  ),
   bot_memory_read: McpToolAccess.readsAsCaller(() =>
     callerBot.pipe(
       Effect.flatMap(({ bots, botId }) => bots.readMemory(botId).pipe(Effect.mapError(failure))),
@@ -285,50 +356,98 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
       };
     }),
   ),
-  bot_ask: McpToolAccess.actsAsCaller(({ botId: targetId, ...input }) =>
+  bot_chats_list: McpToolAccess.readsAsCaller(({ botId: requestedBotId, includeArchived }) =>
     Effect.gen(function* () {
-      const invocation = yield* McpInvocationContext.McpInvocationContext;
-      const scope = yield* McpInvocationContext.requireThreadScope(invocation, "Ask a Bot");
-      const bots = yield* BotService.BotService;
-      if (targetId === scope.thread.botId)
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "A Bot cannot ask itself.",
-        });
-      const { bot } = yield* bots.get({ botId: targetId }).pipe(Effect.mapError(failure));
-      if (bot.archivedAt !== null)
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "The requested Bot is archived.",
-        });
-      const orchestrator = yield* OrchestratorMcpService.OrchestratorMcpService;
-      const { taskId, childThreadId, link, status, next } = yield* orchestrator.delegateTask(
-        scope,
-        {
-          ...input,
-          ...(bot.modelSelection === null
-            ? {}
-            : {
-                target: {
-                  providerInstanceId: bot.modelSelection.instanceId,
-                  model: bot.modelSelection.model,
-                  ...(bot.modelSelection.options === undefined
-                    ? {}
-                    : { options: bot.modelSelection.options }),
-                },
-              }),
-          ...(bot.runtimeMode === null ? {} : { runtimeMode: bot.runtimeMode }),
-          ...(bot.interactionMode === null ? {} : { interactionMode: bot.interactionMode }),
-        },
-        bot,
-      );
+      const { scope, bots, botId } = yield* callerBot;
+      const targetId = requestedBotId ?? botId;
+      const bot = yield* bots.findSummary(targetId).pipe(Effect.mapError(failure));
+      if (bot === undefined) return yield* failure(new BotError({ reason: "not-found" }));
+      if (targetId !== botId && bot.archivedAt !== null)
+        return yield* failure(new BotError({ reason: "archived" }));
+      const chats = yield* bots.listThreads(targetId).pipe(Effect.mapError(failure));
       return {
-        taskId,
-        childThreadId,
-        status,
-        ...(link === undefined ? {} : { link }),
-        ...(next === undefined ? {} : { next }),
+        botId: targetId,
+        botName: bot.name,
+        chats: chats
+          .filter((chat) => includeArchived === true || chat.archivedAt === null)
+          .map(({ id, title, isPrimary, status, latestMessageExcerpt, archivedAt, updatedAt }) => ({
+            threadId: id,
+            title,
+            isPrimary,
+            status,
+            latestMessageExcerpt,
+            archivedAt,
+            updatedAt,
+            link: McpInvocationContext.threadLinkFor(scope, id, title),
+          })),
       };
     }),
+  ),
+  bot_new_chat: McpToolAccess.startsThreads(
+    () => ({}),
+    ({ initialMessage, ...input }: NewChatInput, { runtimeMode, interactionMode }) =>
+      Effect.gen(function* () {
+        const { scope, thread, bots, botId } = yield* callerBot;
+        const { bot, threadId, isPrimary } = yield* bots
+          .createThread({
+            ...input,
+            botId,
+            agent: {
+              senderThreadId: thread.threadId,
+              runtimeMode,
+              interactionMode,
+              ...(initialMessage === undefined ? {} : { initialMessage }),
+            },
+          })
+          .pipe(Effect.mapError(failure));
+        return {
+          threadId,
+          link: McpInvocationContext.threadLinkFor(scope, threadId, input.title ?? bot.name),
+          isPrimary,
+        };
+      }),
+    { refused: "create a Bot conversation" },
+  ),
+  bot_ask: McpToolAccess.either(
+    (input: AskInput) => input.newChat === true,
+    McpToolAccess.startsThreads(() => ({}), startChat, { refused: "create a Bot conversation" }),
+    McpToolAccess.actsAsCaller(({ botId: targetId, projectId, task, title }: AskInput) =>
+      Effect.gen(function* () {
+        const invocation = yield* McpInvocationContext.McpInvocationContext;
+        const scope = yield* McpInvocationContext.requireThreadScope(invocation, "Ask a Bot");
+        const bots = yield* BotService.BotService;
+        const bot = yield* peerBot(bots, targetId, scope.thread.botId);
+        const orchestrator = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const { taskId, childThreadId, link, status, next } = yield* orchestrator.delegateTask(
+          scope,
+          {
+            task,
+            ...(title === undefined ? {} : { title }),
+            target: {
+              ...(projectId === undefined ? {} : { projectId }),
+              ...(bot.modelSelection === null
+                ? {}
+                : {
+                    providerInstanceId: bot.modelSelection.instanceId,
+                    model: bot.modelSelection.model,
+                    ...(bot.modelSelection.options === undefined
+                      ? {}
+                      : { options: bot.modelSelection.options }),
+                  }),
+            },
+            ...(bot.runtimeMode === null ? {} : { runtimeMode: bot.runtimeMode }),
+            ...(bot.interactionMode === null ? {} : { interactionMode: bot.interactionMode }),
+          },
+          bot,
+        );
+        return {
+          taskId,
+          childThreadId,
+          status,
+          ...(link === undefined ? {} : { link }),
+          ...(next === undefined ? {} : { next }),
+        };
+      }),
+    ),
   ),
 });

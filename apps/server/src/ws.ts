@@ -141,6 +141,7 @@ import * as BotService from "./bots/BotService.ts";
 import * as BotItemsService from "./bots/BotItemsService.ts";
 import * as BotWaitsService from "./bots/BotWaitsService.ts";
 import * as FeishuBotService from "./bots/feishu/FeishuBotService.ts";
+import * as LinearBotService from "./bots/linear/LinearBotService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -1544,6 +1545,7 @@ export const layerWsRpc = (
       const botWaits = yield* BotWaitsService.BotWaitsService;
       const agentTools = yield* AgentToolsService.make;
       const feishu = yield* FeishuBotService.FeishuBotService;
+      const linear = yield* LinearBotService.LinearBotService;
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
       // The service's messages are built from its own attributes, so they are safe to send.
@@ -2529,6 +2531,13 @@ export const layerWsRpc = (
         [WS_METHODS.botsFeishuDelete]: (input) => feishu.remove(input),
         [WS_METHODS.botsFeishuRotateWebhookToken]: (input) => feishu.rotateWebhookToken(input),
         [WS_METHODS.botsFeishuTestConnection]: (input) => feishu.testConnection(input),
+        [WS_METHODS.botsLinearGet]: (input) =>
+          linear.get(input, currentSession.scopes.includes(AuthOrchestrationOperateScope)),
+        [WS_METHODS.botsLinearListBindings]: (input) => linear.listBindings(input),
+        [WS_METHODS.botsLinearUpsert]: (input) => linear.upsert(input),
+        [WS_METHODS.botsLinearDelete]: (input) => linear.remove(input),
+        [WS_METHODS.botsLinearRotateWebhookToken]: (input) => linear.rotateWebhookToken(input),
+        [WS_METHODS.botsLinearTestConnection]: (input) => linear.testConnection(input),
         [WS_METHODS.botsUpsert]: (input) => bots.upsert(input),
         [WS_METHODS.botsSetArchived]: (input) => bots.setArchived(input),
         [WS_METHODS.botsDelete]: (input) => bots.delete(input),

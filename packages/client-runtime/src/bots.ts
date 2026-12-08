@@ -7,6 +7,9 @@ import { BotAutoTidyTimeOfDay, type BotFeishuBinding } from "@t3tools/contracts"
 import type {
   BotFeishuConfig,
   BotFeishuUpsertInput,
+  BotLinearBinding,
+  BotLinearConfig,
+  BotLinearUpsertInput,
   BotId,
   BotItemBucket,
   BotSummary,
@@ -245,6 +248,67 @@ export function recentFeishuSenders(
     if (!lastSenderOpenId || seen.has(lastSenderOpenId)) continue;
     seen.add(lastSenderOpenId);
     recent.push(lastSenderOpenId);
+    if (recent.length === 8) break;
+  }
+  return recent;
+}
+
+export type BotLinearDraft = Partial<
+  Omit<BotLinearUpsertInput, "botId" | "teamKeys" | "triggerLabel">
+> & {
+  readonly teams?: string;
+  readonly label?: string;
+};
+
+export function botLinearInput(
+  botId: BotId,
+  config: BotLinearConfig | null,
+  draft: BotLinearDraft,
+) {
+  const apiKey = draft.apiKey?.trim();
+  const signingSecret = draft.signingSecret?.trim();
+  return {
+    botId,
+    enabled: draft.enabled ?? config?.enabled ?? true,
+    triggerMention: draft.triggerMention ?? config?.triggerMention ?? true,
+    mentionHandle: (draft.mentionHandle ?? config?.mentionHandle ?? "").trim(),
+    triggerLabel:
+      draft.label === undefined ? (config?.triggerLabel ?? null) : draft.label.trim() || null,
+    triggerOnIssueCreated: draft.triggerOnIssueCreated ?? config?.triggerOnIssueCreated ?? false,
+    triggerOnAssigned: draft.triggerOnAssigned ?? config?.triggerOnAssigned ?? false,
+    triggerOnStateChanged: draft.triggerOnStateChanged ?? config?.triggerOnStateChanged ?? false,
+    teamKeys:
+      draft.teams === undefined
+        ? (config?.teamKeys ?? [])
+        : [
+            ...new Set(
+              draft.teams
+                .split(/[\s,]+/)
+                .map((key) => key.toLowerCase())
+                .filter(Boolean),
+            ),
+          ],
+    whoCanAskMode: draft.whoCanAskMode ?? config?.whoCanAskMode ?? "everyone",
+    allowedActorIds: draft.allowedActorIds ?? config?.allowedActorIds ?? [],
+    ...(apiKey ? { apiKey } : draft.clearApiKey ? { clearApiKey: true } : {}),
+    ...(signingSecret
+      ? { signingSecret }
+      : draft.clearSigningSecret
+        ? { clearSigningSecret: true }
+        : {}),
+  } satisfies BotLinearUpsertInput;
+}
+
+export function recentLinearActors(
+  bindings: readonly BotLinearBinding[],
+  allowed: readonly string[],
+) {
+  const seen = new Set(allowed.map((actor) => actor.toLowerCase()));
+  const recent: Array<{ id: string; name: string }> = [];
+  for (const { lastActorId: id, lastActorName } of bindings) {
+    if (!id || seen.has(id.toLowerCase())) continue;
+    seen.add(id.toLowerCase());
+    recent.push({ id, name: lastActorName ?? id });
     if (recent.length === 8) break;
   }
   return recent;

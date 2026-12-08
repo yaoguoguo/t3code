@@ -1,11 +1,13 @@
 import { createClerkBridge } from "@clerk/electron";
 import * as NodeURL from "node:url";
 import { storage } from "@clerk/electron/storage";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
@@ -111,7 +113,10 @@ export const make = Effect.gen(function* () {
   // Clerk skips the profile lock on macOS. Interrupt before runtime construction because quit is asynchronous.
   if (!(yield* electronApp.requestSingleInstanceLock)) {
     yield* electronApp.quit;
-    return yield* Effect.interrupt;
+    // This is a successful handoff, not a crash for the dev supervisor to restart.
+    return yield* Effect.failCause(
+      Cause.annotate(Cause.interrupt(), Context.make(Runtime.InterruptExitCode, 0)),
+    );
   }
   // Chromium opens these caches at the first event-loop turn, before ready.
   yield* DesktopUserData.clearStaleGpuCaches({
@@ -247,6 +252,8 @@ export const make = Effect.gen(function* () {
           )
         )
           return;
+        // On macOS Dock clicks arrive via "activate"; a dev supervisor relaunch isn't a focus request.
+        if (environment.platform === "darwin" && environment.isDevelopment) return;
         void runPromise(
           Effect.gen(function* () {
             const mainWindow = yield* electronWindow.currentMainOrFirst;

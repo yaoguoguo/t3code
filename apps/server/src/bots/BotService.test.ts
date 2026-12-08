@@ -22,6 +22,7 @@ import { ServerConfig } from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as BotService from "./BotService.ts";
@@ -30,6 +31,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { secretName } from "./feishu/feishuStorage.ts";
+import { secretName as linearSecretName } from "./linear/linearStorage.ts";
 
 const infrastructure = Layer.mergeAll(
   ServerConfig.layerTest(process.cwd(), { prefix: "bot-test-" }),
@@ -104,60 +106,67 @@ it.layer(layer)("BotService", (it) => {
       const path = yield* Path.Path;
       const { botsDir } = yield* ServerConfig;
       const projectId = ProjectId.make("scratch");
+      const overrideProjectId = ProjectId.make("code-project");
       const threadId = ThreadId.make("standalone-primary");
+      const replacementThreadId = ThreadId.make("replacement-primary");
       const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "example" };
       const { bot } = yield* bots.upsert({ name: "Standalone", modelSelection });
       let scratchCreated = false;
-      const launch = bots.openPrimaryThread({ botId: bot.id }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            ServerSettings.layerTest(),
-            Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-              namedProjectsRoot: "/projects",
-              ensureScratchProject: Effect.sync(() => {
-                scratchCreated = true;
-                return { projectId };
-              }),
+      const provideLaunchServices = Effect.provide(
+        Layer.mergeAll(
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+          Layer.mock(ThreadManagement.ThreadManagementService)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            ensureScratchProject: Effect.sync(() => {
+              scratchCreated = true;
+              return { projectId };
             }),
-            Layer.mock(ProjectStore.ProjectStoreV2)({
-              list: () => Effect.succeed([]),
-              get: (id) =>
-                scratchCreated && id === projectId
-                  ? Effect.succeedSome({
-                      projectId,
-                      title: "No project",
-                      workspaceRoot: "/scratch",
-                      defaultModelSelection: null,
-                      defaultThreadEnvMode: null,
-                      hasCustomTitle: false,
-                      autoPull: false,
-                      faviconPath: null,
-                      projectIcon: null,
-                      scripts: [],
-                      trackedFolders: [],
-                      archivedAt: null,
-                      pinnedAt: null,
-                      createdAt: bot.createdAt,
-                      updatedAt: bot.updatedAt,
-                      deletedAt: null,
-                    })
-                  : Effect.succeedNone,
-            }),
-            Layer.mock(ThreadLaunch.ThreadLaunchService)({
-              launch: (input) =>
-                Effect.gen(function* () {
-                  assert.equal(input.projectId, projectId);
-                  assert.equal(input.botId, bot.id);
-                  assert.isTrue(yield* fs.exists(path.join(botsDir, bot.id, "SOUL.md")));
-                  assert.isTrue(yield* fs.exists(path.join(botsDir, bot.id, "memory")));
-                  return { threadId, resumed: false, projection: {} as never };
-                }).pipe(Effect.orDie),
-            }),
-          ),
+          }),
+          Layer.mock(ProjectStore.ProjectStoreV2)({
+            list: () => Effect.succeed([]),
+            get: (id) =>
+              (scratchCreated && id === projectId) || id === overrideProjectId
+                ? Effect.succeedSome({
+                    projectId: id,
+                    title: "No project",
+                    workspaceRoot: id === projectId ? "/scratch" : "/code",
+                    defaultModelSelection: null,
+                    defaultThreadEnvMode: null,
+                    hasCustomTitle: false,
+                    autoPull: false,
+                    faviconPath: null,
+                    projectIcon: null,
+                    scripts: [],
+                    trackedFolders: [],
+                    archivedAt: null,
+                    pinnedAt: null,
+                    createdAt: bot.createdAt,
+                    updatedAt: bot.updatedAt,
+                    deletedAt: null,
+                  })
+                : Effect.succeedNone,
+          }),
+          Layer.mock(ThreadLaunch.ThreadLaunchService)({
+            launch: (input) =>
+              Effect.gen(function* () {
+                assert.equal(input.botId, bot.id);
+                assert.isTrue(yield* fs.exists(path.join(botsDir, bot.id, "SOUL.md")));
+                assert.isTrue(yield* fs.exists(path.join(botsDir, bot.id, "memory")));
+                return {
+                  threadId: input.projectId === projectId ? threadId : replacementThreadId,
+                  resumed: false,
+                  projection: {} as never,
+                };
+              }).pipe(Effect.orDie),
+          }),
         ),
       );
-      assert.equal((yield* launch).threadId, threadId);
+      assert.equal(
+        (yield* bots.openPrimaryThread({ botId: bot.id }).pipe(provideLaunchServices)).threadId,
+        threadId,
+      );
       assert.include(
         (yield* bots.buildTurnContext(bot.id, { threadId })).instructions,
         "## First run",
@@ -174,6 +183,18 @@ it.layer(layer)("BotService", (it) => {
         (yield* bots.buildTurnContext(bot.id, { threadId })).instructions,
         "## First run",
       );
+      const request = { botId: bot.id, projectId: overrideProjectId, setAsPrimary: true };
+      const rotated = yield* bots.createThread(request).pipe(provideLaunchServices);
+      assert.equal(rotated.threadId, replacementThreadId);
+      assert.isTrue(rotated.isPrimary);
+      assert.include((yield* bots.get({ botId: bot.id })).bot, {
+        primaryThreadId: replacementThreadId,
+        defaultProjectId: null,
+      });
+      yield* bots.setArchived({ botId: bot.id, archived: true });
+      assert.include(yield* bots.createThread(request).pipe(provideLaunchServices, Effect.flip), {
+        reason: "archived",
+      });
     }),
   );
   it.effect("caps topic count and UTF-8 size without blocking updates at the limit", () =>
@@ -657,11 +678,27 @@ it.layer(layer)("BotService", (it) => {
         yield* sql`INSERT INTO bot_feishu_deliveries (event_id, bot_id, external_chat_id, external_message_id, thread_id, reply_status, created_at, updated_at)
           VALUES ('event', ${bot.id}, 'chat', 'message', 'thread', 'pending', 'now', 'now')`;
         yield* secrets.set(secretName(bot.id), new TextEncoder().encode("fake credentials"));
+        yield* sql`INSERT INTO bot_linear_channels (bot_id, hook_id, hook_token_hash, created_at, updated_at)
+          VALUES (${bot.id}, 'linear-hook', 'hash', 'now', 'now')`;
+        yield* sql`INSERT INTO bot_linear_bindings (bot_id, issue_id, issue_identifier, thread_id, created_at, updated_at)
+          VALUES (${bot.id}, 'linear-issue', 'ENG-17', 'linear-thread', 'now', 'now')`;
+        yield* secrets.set(
+          linearSecretName(bot.id),
+          new TextEncoder().encode("fake Linear credentials"),
+        );
+        const linearContext = yield* bots.buildTurnContext(bot.id, {
+          threadId: ThreadId.make("linear-thread"),
+        });
+        assert.include(linearContext.instructions, "This thread is linked to Linear issue ENG-17.");
+        assert.include(linearContext.instructions, "bot_linear_reply");
         yield* bots.delete({ botId: bot.id });
         assert.deepEqual(yield* sql`SELECT * FROM bot_feishu_channels`, []);
         assert.deepEqual(yield* sql`SELECT * FROM bot_feishu_bindings`, []);
         assert.deepEqual(yield* sql`SELECT * FROM bot_feishu_deliveries`, []);
         assert.equal((yield* secrets.get(secretName(bot.id)))._tag, "None");
+        assert.equal((yield* secrets.get(linearSecretName(bot.id)))._tag, "None");
+        assert.deepEqual(yield* sql`SELECT * FROM bot_linear_channels`, []);
+        assert.deepEqual(yield* sql`SELECT * FROM bot_linear_bindings`, []);
         assert.isFalse(yield* fs.exists(directory));
         assert.isTrue(Result.isFailure(yield* bots.get({ botId: bot.id }).pipe(Effect.result)));
       }),

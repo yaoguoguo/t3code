@@ -12,6 +12,7 @@ import {
   BotTrackedItemDetail,
   BotUpdateTrackedItemInput,
   BotSummary,
+  BotThreadSummary,
   BotUpdateMemoryInput,
   BotWaitKind,
   BotListWaitsInput,
@@ -24,6 +25,7 @@ import {
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskResult,
   OrchestrationV2Subagent,
+  ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
@@ -34,6 +36,7 @@ import * as BotService from "../../../bots/BotService.ts";
 import * as BotItemsService from "../../../bots/BotItemsService.ts";
 import * as BotWaitsService from "../../../bots/BotWaitsService.ts";
 import * as FeishuBotService from "../../../bots/feishu/FeishuBotService.ts";
+import * as LinearBotService from "../../../bots/linear/LinearBotService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
@@ -49,6 +52,14 @@ const memory = Schema.Struct({
 });
 const dependencies = [BotService.BotService, McpInvocationContext.McpInvocationContext];
 const writeDependencies = [...dependencies, ThreadManagement.ThreadManagementService];
+const chatDependencies = [
+  ...writeDependencies,
+  ThreadLaunch.ThreadLaunchService,
+  ManagedProjectFolders.ManagedProjectFolders,
+  ProjectStore.ProjectStoreV2,
+  ProviderRegistry.ProviderRegistry,
+  ServerSettings.ServerSettingsService,
+];
 
 const topicPath = Schema.Struct({ relativePath: TrimmedNonEmptyString });
 const topicEntry = Schema.Struct({
@@ -199,15 +210,7 @@ const notify = Tool.make("bot_notify_primary", {
   success: Schema.Struct({ primaryThreadId: ThreadId, link: Schema.String }),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
-  dependencies: [
-    ...dependencies,
-    ThreadManagement.ThreadManagementService,
-    ThreadLaunch.ThreadLaunchService,
-    ManagedProjectFolders.ManagedProjectFolders,
-    ProjectStore.ProjectStoreV2,
-    ProviderRegistry.ProviderRegistry,
-    ServerSettings.ServerSettingsService,
-  ],
+  dependencies: chatDependencies,
 })
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideBotThreads);
@@ -234,30 +237,81 @@ const list = Tool.make("bot_list", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ask = Tool.make("bot_ask", {
-  description:
-    "Delegate a task to another Bot in a child thread. It wakes you on completion; follow next instead of polling.",
+  description: "Ask a peer Bot. Its task results wake this thread.",
   parameters: Schema.Struct({
     botId: BotId,
     task: OrchestratorMcpDelegateTaskInput.fields.task,
     title: OrchestratorMcpDelegateTaskInput.fields.title,
+    projectId: Schema.optional(ProjectId),
+    newChat: Schema.optional(Schema.Boolean),
   }),
-  success: Schema.Struct({
-    taskId: OrchestratorMcpDelegateTaskResult.fields.taskId,
-    childThreadId: OrchestratorMcpDelegateTaskResult.fields.childThreadId,
-    link: OrchestratorMcpDelegateTaskResult.fields.link,
-    status: OrchestratorMcpDelegateTaskResult.fields.status,
-    next: OrchestratorMcpDelegateTaskResult.fields.next,
-  }),
+  success: Schema.Union([
+    Schema.Struct({
+      taskId: OrchestratorMcpDelegateTaskResult.fields.taskId,
+      childThreadId: OrchestratorMcpDelegateTaskResult.fields.childThreadId,
+      link: OrchestratorMcpDelegateTaskResult.fields.link,
+      status: OrchestratorMcpDelegateTaskResult.fields.status,
+      next: OrchestratorMcpDelegateTaskResult.fields.next,
+    }),
+    Schema.Struct({
+      childThreadId: ThreadId,
+      link: Schema.String,
+      status: Schema.Literal("started"),
+    }),
+  ]),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
-  dependencies: [
-    ...dependencies,
-    ThreadManagement.ThreadManagementService,
-    OrchestratorMcpService.OrchestratorMcpService,
-  ],
+  dependencies: [...chatDependencies, OrchestratorMcpService.OrchestratorMcpService],
 })
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const chatsList = Tool.make("bot_chats_list", {
+  description: "List this Bot's chats, or another active Bot's chats by Bot ID.",
+  parameters: Schema.Struct({
+    botId: Schema.optional(BotId),
+    includeArchived: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Struct({
+    botId: BotId,
+    botName: BotSummary.fields.name,
+    chats: Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        title: BotThreadSummary.fields.title,
+        isPrimary: BotThreadSummary.fields.isPrimary,
+        status: BotThreadSummary.fields.status,
+        latestMessageExcerpt: BotThreadSummary.fields.latestMessageExcerpt,
+        archivedAt: BotThreadSummary.fields.archivedAt,
+        updatedAt: BotThreadSummary.fields.updatedAt,
+        link: Schema.String,
+      }),
+    ),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies,
+})
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideBotThreads);
+
+const newChat = Tool.make("bot_new_chat", {
+  description:
+    "Open a top-level conversation for this Bot when the owner asks. Set setAsPrimary to start fresh without archiving the old chat.",
+  parameters: Schema.Struct({
+    title: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+    initialMessage: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(32_000))),
+    projectId: Schema.optional(ProjectId),
+    setAsPrimary: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Struct({ threadId: ThreadId, link: Schema.String, isPrimary: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: chatDependencies,
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideBotThreads);
 
 const feishuReply = Tool.make("bot_feishu_reply", {
   description:
@@ -269,6 +323,22 @@ const feishuReply = Tool.make("bot_feishu_reply", {
   dependencies: [
     ...dependencies,
     FeishuBotService.FeishuBotService,
+    ThreadManagement.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenOutsideBotThreads);
+
+const linearReply = Tool.make("bot_linear_reply", {
+  description:
+    "Post an update to the Linear issue linked to this Bot thread. This replaces the automatic reply for the current Linear request.",
+  parameters: Schema.Struct({ message: TrimmedNonEmptyString.check(Schema.isMaxLength(16_000)) }),
+  success: Schema.Struct({ commentId: Schema.String, issueIdentifier: Schema.String }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    ...dependencies,
+    LinearBotService.LinearBotService,
     ThreadManagement.ThreadManagementService,
   ],
 })
@@ -449,5 +519,8 @@ export const BotToolkit = Toolkit.make(
   notify,
   list,
   ask,
+  chatsList,
+  newChat,
   feishuReply,
+  linearReply,
 );

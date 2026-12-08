@@ -12,6 +12,7 @@ import { createPendingAttachmentId, resolveAttachmentPath } from "../attachmentS
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import { assert, it, vi } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import {
   ChatAttachmentId,
   BotId,
@@ -20,12 +21,14 @@ import {
   CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  EventId,
   GitCommandError,
   MessageId,
   RunId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   OrchestrationV2ThreadProjectionJson,
   ScheduledTaskId,
   type ServerProvider,
@@ -69,6 +72,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -82,7 +86,9 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartService.testkit.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as AcpRegistrySessions from "../provider/AcpRegistrySessions.ts";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
@@ -146,6 +152,8 @@ const claudeAdapter = {
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 
 interface HarnessOptions {
+  readonly runContinuationWorker?: boolean;
+  readonly otherProjectRoot?: string;
   readonly closeTerminal?: TerminalManager.TerminalManager["Service"]["close"];
   readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>;
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
@@ -176,7 +184,11 @@ function makeHarness(options: HarnessOptions = {}) {
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-launch" },
     layerRegistry,
-    { databaseLayer: layerDatabase, runEffectWorker: false },
+    {
+      databaseLayer: layerDatabase,
+      runEffectWorker: false,
+      ...(options.runContinuationWorker ? { runContinuationWorker: true } : {}),
+    },
   );
   const layerServerSettings = ServerSettings.layerTest(options.serverSettings);
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase));
@@ -232,7 +244,10 @@ function makeHarness(options: HarnessOptions = {}) {
           id === projectId
             ? Option.some(project)
             : id === otherProjectId
-              ? Option.some(otherProject)
+              ? Option.some({
+                  ...otherProject,
+                  workspaceRoot: options.otherProjectRoot ?? otherProject.workspaceRoot,
+                })
               : Option.none(),
         ),
       getByWorkspaceRoot: () => Effect.succeedSome(project),
@@ -421,6 +436,31 @@ it.effect("opens a single primary Bot thread concurrently and replaces it after 
     assert.notEqual(replacement.threadId, first.threadId);
     assert.equal((yield* bots.get({ botId: bot.id })).bot.primaryThreadId, replacement.threadId);
     assert.equal((yield* threads.getThreadShell(replacement.threadId))?.botId, bot.id);
+    const rotated = yield* bots.createThread({
+      botId: bot.id,
+      setAsPrimary: true,
+      title: "A fresh start",
+    });
+    assert.isTrue(rotated.isPrimary);
+    assert.equal(rotated.bot.primaryThreadId, rotated.threadId);
+    assert.include((yield* bots.openPrimaryThread({ botId: bot.id })).bot, {
+      primaryThreadId: rotated.threadId,
+    });
+    const history = yield* bots.listThreads(bot.id);
+    assert.include(
+      history.find(({ id }) => id === rotated.threadId),
+      {
+        title: "A fresh start",
+        isPrimary: true,
+      },
+    );
+    assert.include(
+      history.find(({ id }) => id === replacement.threadId),
+      {
+        archivedAt: null,
+        isPrimary: false,
+      },
+    );
   }).pipe(Effect.provide(makeHarness().layer)),
 );
 
@@ -502,6 +542,46 @@ it.effect("generates a title from the first message in primary and separate Bot 
       }).layer,
     ),
   ),
+);
+
+it.effect("starts an independent Bot chat with the agent's message and mode limits", () =>
+  Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const { bot } = yield* bots.upsert({
+      name: "Review Bot",
+      defaultProjectId: projectId,
+      modelSelection,
+    });
+    const { threadId: senderThreadId } = yield* bots.openPrimaryThread({ botId: bot.id });
+    const { threadId, isPrimary } = yield* bots.createThread({
+      botId: bot.id,
+      agent: {
+        senderThreadId,
+        initialMessage: "Review the new parser.",
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+      },
+    });
+    assert.isFalse(isPrimary);
+    const chat = yield* threads.getThreadProjection(threadId);
+    assert.include(chat.thread, {
+      botId: bot.id,
+      createdBy: "agent",
+      creationSource: "mcp",
+      title: "Review the new parser.",
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    });
+    assert.isNull(chat.thread.lineage.parentThreadId);
+    assert.isDefined(chat.thread.titleRegeneration);
+    assert.include(chat.messages[0], {
+      senderThreadId,
+      text: "Review the new parser.",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+  }).pipe(Effect.provide(makeHarness().layer)),
 );
 
 it.effect("includes a bounded user excerpt in the shell for a legacy Bot title", () =>
@@ -1467,6 +1547,192 @@ const preparationSettled = (threadId: ThreadId) =>
     );
     return yield* threads.getThreadProjection(threadId);
   });
+
+it.live("prepares a Bot's Worker in the target project and delivers completion to the Bot", () =>
+  Effect.gen(function* () {
+    const workspaceRoot = yield* checkpointWorkspace("bot-worker-repository");
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const workflow = yield* GitWorkflow.GitWorkflowService;
+    const targetHead = yield* git.resolveCommit({ cwd: workspaceRoot, revision: "HEAD" });
+    const harness = makeHarness({
+      runContinuationWorker: true,
+      otherProjectRoot: workspaceRoot,
+      providers: [
+        {
+          ...modelSelection,
+          driver: adapter.driver,
+          enabled: true,
+          installed: true,
+          version: "test",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: project.createdAt,
+          models: [
+            {
+              slug: modelSelection.model,
+              name: modelSelection.model,
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+      hasCommit: workflow.hasCommit,
+      createWorktree: workflow.createWorktree,
+      renameBranch: workflow.renameBranch,
+    });
+    const layer = OrchestratorMcpService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.succeed(GitVcsDriver.GitVcsDriver, git),
+        ),
+      ),
+      Layer.provideMerge(harness.layer),
+    );
+    yield* Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const sink = yield* EventSink.EventSinkV2;
+      const bots = yield* BotService.BotService;
+      const { bot } = yield* bots.upsert({ name: "Worker dispatcher", modelSelection });
+      const parentThreadId = ThreadId.make("thread:dispatcher");
+      yield* threads.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("dispatcher:create"),
+        threadId: parentThreadId,
+        projectId,
+        botId: bot.id,
+        title: "Dispatcher",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "parent-only",
+        worktreePath: "/scratch/parent",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* threads.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("dispatcher:send"),
+        threadId: parentThreadId,
+        messageId: MessageId.make("dispatcher:message"),
+        text: "Review the other repository",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const [parentRun] = (yield* threads.getThreadRecords(parentThreadId, ["runs"])).runs;
+      assert.isDefined(parentRun);
+      const providerThreadId = ProviderThreadId.make("provider-thread:dispatcher");
+      const startedAt = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            type: "provider-thread.updated",
+            id: EventId.make("dispatcher:provider-thread"),
+            threadId: parentThreadId,
+            occurredAt: startedAt,
+            payload: {
+              id: providerThreadId,
+              driver: adapter.driver,
+              providerInstanceId: modelSelection.instanceId,
+              providerSessionId: null,
+              appThreadId: parentThreadId,
+              ownerNodeId: parentRun!.rootNodeId,
+              nativeThreadRef: {
+                driver: adapter.driver,
+                nativeId: "dispatcher",
+                strength: "strong",
+              },
+              nativeConversationHeadRef: null,
+              status: "active",
+              firstRunOrdinal: parentRun!.ordinal,
+              lastRunOrdinal: parentRun!.ordinal,
+              handoffIds: [],
+              forkedFrom: null,
+              createdAt: startedAt,
+              updatedAt: startedAt,
+            },
+          },
+          {
+            type: "run.updated",
+            id: EventId.make("dispatcher:started"),
+            threadId: parentThreadId,
+            runId: parentRun!.id,
+            occurredAt: startedAt,
+            payload: { ...parentRun!, status: "running", providerThreadId, startedAt },
+          },
+        ],
+      });
+      const result = yield* mcp.delegateTask(
+        {
+          environmentId: EnvironmentId.make("environment:worker"),
+          requestNamespace: "dispatcher",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "dispatcher",
+            providerInstanceId: modelSelection.instanceId,
+            botId: bot.id,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 0,
+        },
+        { task: "Review the parser", isolation: "worktree", target: { projectId: otherProjectId } },
+      );
+      assert.isNotNull(result.childThreadId);
+      const childThreadId = result.childThreadId!;
+      const child = yield* preparationSettled(childThreadId);
+      assert.equal(child.thread.projectId, otherProjectId);
+      assert.equal(child.thread.lineage.parentThreadId, parentThreadId);
+      assert.notEqual(child.thread.branch, "parent-only");
+      assert.isNotNull(child.thread.worktreePath);
+      assert.notEqual(child.thread.worktreePath, workspaceRoot);
+      assert.include(harness.createWorktree.mock.calls[0]?.[0], {
+        cwd: workspaceRoot,
+        refName: targetHead.commitSha,
+      });
+      assert.deepEqual(
+        yield* git.resolveCommit({ cwd: child.thread.worktreePath!, revision: "HEAD" }),
+        targetHead,
+      );
+      const run = child.runs[0]!;
+      assert.equal(run.status, "starting");
+      const completedAt = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            type: "run.updated",
+            id: EventId.make("dispatcher:worker-completed"),
+            threadId: childThreadId,
+            runId: run.id,
+            occurredAt: completedAt,
+            payload: { ...run, status: "completed", completedAt },
+          },
+        ],
+      });
+      yield* threads.streamStoredEventsFrom({ threadId: parentThreadId }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "message.updated" &&
+            event.payload.delegatedCompletion?.taskIds.includes(result.taskId) === true,
+        ),
+        Stream.runHead,
+      );
+      const parent = yield* threads.getThreadProjection(parentThreadId);
+      assert.equal(parent.subagents.find(({ id }) => id === result.taskId)?.status, "completed");
+      assert.equal(parent.thread.worktreePath, "/scratch/parent");
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(ProviderTurnStartServiceTestkit.layerRealGit)),
+);
 
 it.effect.each([
   { prefix: "my-prefix", collision: null, expected: /^my-prefix\/[0-9a-f]{8}$/ },

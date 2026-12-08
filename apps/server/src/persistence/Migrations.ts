@@ -146,6 +146,7 @@ import Migration0132 from "./Migrations/132_BotHomeAndFirstRun.ts";
 import Migration0133 from "./Migrations/133_BotItems.ts";
 import Migration0134 from "./Migrations/134_BotWaits.ts";
 import Migration0135 from "./Migrations/135_BotGovernanceAndPrefs.ts";
+import Migration0136 from "./Migrations/136_LinearBotChannel.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -284,6 +285,7 @@ const migrationEntries = [
   [133, "BotItems", Migration0133],
   [134, "BotWaits", Migration0134],
   [135, "BotGovernanceAndPrefs", Migration0135],
+  [136, "LinearBotChannel", Migration0136],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
